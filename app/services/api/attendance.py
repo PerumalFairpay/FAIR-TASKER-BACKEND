@@ -513,6 +513,7 @@ class AttendanceService:
         month: Optional[str] = None,
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
+        department: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             # Determine start and end date based on month (format: YYYY-MM) or default to current month
@@ -562,6 +563,18 @@ class AttendanceService:
 
             if status:
                 query["status"] = status
+
+            if department and not employee_id:
+                dept_emps = await employees_collection.find(
+                    {"department": department, "is_deleted": {"$ne": True}},
+                    {"_id": 1, "employee_no_id": 1}
+                ).to_list(length=None)
+                dept_emp_ids = []
+                for de in dept_emps:
+                    dept_emp_ids.append(str(de["_id"]))
+                    if de.get("employee_no_id"):
+                        dept_emp_ids.append(str(de["employee_no_id"]))
+                query["employee_id"] = {"$in": dept_emp_ids}
 
             records = (
                 await attendance_collection.find(query)

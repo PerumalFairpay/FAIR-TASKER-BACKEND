@@ -35,6 +35,26 @@ class DepartmentService:
             return None, str(e)
 
     @staticmethod
+    async def list_nested() -> Tuple[Optional[List[dict]], Optional[str]]:
+        try:
+            flat, err = await DepartmentService.list()
+            if err:
+                return None, err
+
+            by_id = {d["id"]: {**d, "children": []} for d in (flat or [])}
+            roots = []
+            for d in by_id.values():
+                parent_id = d.get("parent_id")
+                if parent_id and parent_id in by_id:
+                    by_id[parent_id]["children"].append(d)
+                else:
+                    roots.append(d)
+            return roots, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
     async def get(department_id: str) -> Tuple[Optional[dict], Optional[str]]:
         try:
             if not ObjectId.is_valid(department_id):
