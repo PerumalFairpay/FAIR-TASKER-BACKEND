@@ -106,28 +106,68 @@ async def create_leave_request(
 async def get_leave_requests(
     id: Optional[str] = None,
     status: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
     role_val = current_user.get("role")
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
 
+    target_emp_id = id
     if user_role == "employee":
         emp_no_id = current_user.get("employee_no_id")
         if emp_no_id:
             employee = await employees_collection.find_one({"employee_no_id": emp_no_id, "is_deleted": {"$ne": True}})
             if employee:
-                id = str(employee["_id"])
+                target_emp_id = str(employee["_id"])
             else:
-                return success_response(message="Leave requests fetched successfully", data=[])
+                return success_response(
+                    message="Leave requests fetched successfully",
+                    data=[],
+                    meta={
+                        "current_page": page or 1,
+                        "total_pages": 0,
+                        "total_items": 0,
+                        "limit": limit or 10,
+                        "page": page or 1,
+                        "balances": []
+                    }
+                )
 
-    data, error = await LeaveRequestService.list(employee_id=id, status=status)
+    data, total_items, error = await LeaveRequestService.list(
+        employee_id=target_emp_id,
+        status=status,
+        page=page,
+        limit=limit
+    )
     if error:
         return error_response(message=f"Failed to fetch leave requests: {error}", status_code=500)
 
-    meta = None
-    if user_role == "employee" and id:
-        balances = await LeaveRequestService.get_employee_leave_balances(id)
-        meta = balances
+    # Compute pagination meta
+    meta: dict = {}
+    if limit and limit > 0:
+        current_p = page if (page and page > 0) else 1
+        total_pages = (total_items + limit - 1) // limit
+        meta = {
+            "current_page": current_p,
+            "page": current_p,
+            "total_pages": total_pages,
+            "total_items": total_items,
+            "limit": limit
+        }
+    else:
+        meta = {
+            "current_page": 1,
+            "page": 1,
+            "total_pages": 1 if total_items > 0 else 0,
+            "total_items": total_items,
+            "limit": total_items
+        }
+
+    # If employee, attach their leave balances inside meta as well
+    if user_role == "employee" and target_emp_id:
+        balances = await LeaveRequestService.get_employee_leave_balances(target_emp_id)
+        meta["balances"] = balances
 
     return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
 

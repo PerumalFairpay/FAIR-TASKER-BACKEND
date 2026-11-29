@@ -503,8 +503,10 @@ class LeaveRequestService:
     async def list(
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
-        date: Optional[str] = None
-    ) -> Tuple[Optional[List[dict]], Optional[str]]:
+        date: Optional[str] = None,
+        page: Optional[int] = None,
+        limit: Optional[int] = None
+    ) -> Tuple[Optional[List[dict]], int, Optional[str]]:
         try:
             query = {"is_deleted": {"$ne": True}}
             if employee_id:
@@ -518,7 +520,14 @@ class LeaveRequestService:
                     {"end_date": {"$gte": date}}
                 ]
 
-            requests = await leave_requests_collection.find(query).sort("created_at", -1).to_list(length=None)
+            total_items = await leave_requests_collection.count_documents(query)
+
+            cursor = leave_requests_collection.find(query).sort("created_at", -1)
+            if page and limit and page > 0 and limit > 0:
+                skip = (page - 1) * limit
+                cursor = cursor.skip(skip).limit(limit)
+
+            requests = await cursor.to_list(length=limit if (limit and limit > 0) else None)
 
             employees = await employees_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
             leave_types = await leave_types_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
@@ -534,10 +543,10 @@ class LeaveRequestService:
                 r_norm["leave_type_details"] = lt_map.get(str(r_norm.get("leave_type_id")))
                 result.append(r_norm)
 
-            return result, None
+            return result, total_items, None
         except Exception as e:
             traceback.print_exc()
-            return None, str(e)
+            return None, 0, str(e)
 
     @staticmethod
     async def get(leave_request_id: str) -> Tuple[Optional[dict], Optional[str]]:
