@@ -9,6 +9,7 @@ from app.jobs.attendance_jobs import (
 )
 from app.services.api.wfh_request import WFHRequestService
 from app.services.attendance_reminder_service import AttendanceReminderService
+from app.services.vector_store import vector_store_service
 import logging
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,15 @@ def init_scheduler():
         trigger=IntervalTrigger(minutes=5),
         id="attendance_shift_reminders",
         name="Attendance & Shift Push Reminders",
+        replace_existing=True
+    )
+
+    # 7. Daily Job: Qdrant Keep-Alive Ping (every 24 hours at 03:00 AM UTC)
+    scheduler.add_job(
+        vector_store_service.ping,
+        trigger=CronTrigger(hour=3, minute=0),
+        id="qdrant_keep_alive",
+        name="Qdrant Cluster Keep-Alive Ping",
         replace_existing=True
     )
     
