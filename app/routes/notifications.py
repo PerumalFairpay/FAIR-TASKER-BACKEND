@@ -140,3 +140,22 @@ async def mark_all_notifications_read(current_user: dict = Depends(get_current_u
         message="All notifications marked as read",
         data={"modified_count": result.modified_count},
     )
+
+
+@router.post("/test-attendance-reminders", summary="Manually trigger attendance & shift reminders")
+async def trigger_attendance_reminders(current_user: dict = Depends(get_current_user)):
+    """Manually runs the attendance & shift reminder check and returns the dispatch summary."""
+    from app.services.attendance_reminder_service import AttendanceReminderService
+
+    try:
+        summary = await AttendanceReminderService.run_reminders()
+        return success_response(
+            message="Attendance reminders executed successfully",
+            data=summary,
+        )
+    except Exception as e:
+        logger.error(f"Error running attendance reminders: {e}", exc_info=True)
+        return error_response(
+            message=f"Failed to run attendance reminders: {str(e)}",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )

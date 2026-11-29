@@ -65,3 +65,12 @@ ONESIGNAL_REST_API_KEY = os.getenv("ONESIGNAL_REST_API_KEY", "")
 ONESIGNAL_USER_AUTH_KEY = os.getenv("ONESIGNAL_USER_AUTH_KEY")
 ONESIGNAL_ENABLED = os.getenv("ONESIGNAL_ENABLED", "true").lower() in ("true", "1", "yes")
 ONESIGNAL_DEFAULT_CHANNEL_ID = os.getenv("ONESIGNAL_DEFAULT_CHANNEL_ID")
+
+# ====================================================
+# Attendance & Shift Reminder Environment Variables
+# ====================================================
+ATTENDANCE_REMINDERS_ENABLED = os.getenv("ATTENDANCE_REMINDERS_ENABLED", "true").lower() in ("true", "1", "yes")
+CHECKIN_REMINDER_MINUTES_BEFORE = int(os.getenv("CHECKIN_REMINDER_MINUTES_BEFORE", "10"))
+LATE_CHECKIN_GRACE_MINUTES = int(os.getenv("LATE_CHECKIN_GRACE_MINUTES", "15"))
+CHECKOUT_REMINDER_MINUTES_AFTER = int(os.getenv("CHECKOUT_REMINDER_MINUTES_AFTER", "5"))
+ATTENDANCE_REMINDER_TIMEZONE = os.getenv("ATTENDANCE_REMINDER_TIMEZONE", "Asia/Kolkata")

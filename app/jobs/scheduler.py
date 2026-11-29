@@ -1,5 +1,6 @@
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from app.jobs.attendance_jobs import (
     generate_daily_attendance_records,
     generate_today_preplanned_records,
@@ -7,6 +8,7 @@ from app.jobs.attendance_jobs import (
     process_uncompensated_permissions
 )
 from app.services.api.wfh_request import WFHRequestService
+from app.services.attendance_reminder_service import AttendanceReminderService
 import logging
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,15 @@ def init_scheduler():
         trigger=CronTrigger(hour=18, minute=31),
         id="revert_expired_wfh_requests",
         name="Revert Expired Temporary WFH Work Mode",
+        replace_existing=True
+    )
+
+    # 6. Interval Job: Attendance & Shift Push Reminders (every 5 minutes)
+    scheduler.add_job(
+        AttendanceReminderService.run_reminders,
+        trigger=IntervalTrigger(minutes=5),
+        id="attendance_shift_reminders",
+        name="Attendance & Shift Push Reminders",
         replace_existing=True
     )
     
