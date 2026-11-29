@@ -19,6 +19,7 @@ from app.helper.file_handler import file_handler
 from app.helper.template_helper import render_nda_template
 from app.helper.gmail import gmail_helper
 from app.services.api import NDAService
+from app.utils import utc_now
 
 router = APIRouter(prefix="/nda", tags=["NDA"])
 
@@ -125,9 +126,9 @@ def generate_pdf_from_request(nda_request: dict) -> bytes:
         try:
             created_at = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
         except ValueError:
-            created_at = datetime.now()
+            created_at = utc_now()
     elif not isinstance(created_at, datetime):
-        created_at = datetime.now()
+        created_at = utc_now()
 
     # Use nda_date if available, otherwise fallback to created_at
     formatted_date = nda_request.get("nda_date")

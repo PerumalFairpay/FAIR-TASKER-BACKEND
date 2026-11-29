@@ -13,18 +13,9 @@ from app.database import (
     leave_requests_collection,
     leave_types_collection,
 )
+from app.utils import get_company_now
 
 logger = logging.getLogger(__name__)
-
-
-async def get_company_now() -> datetime:
-    try:
-        config = await system_configurations_collection.find_one({"key": "company_timezone"})
-        tz_name = config.get("value", "UTC") if config else "UTC"
-        tz = ZoneInfo(tz_name)
-    except Exception:
-        tz = ZoneInfo("UTC")
-    return datetime.now(tz)
 
 
 async def generate_attendance_for_date(target_date: str = None, preplanned_only: bool = False, shift_type_filter: str = None) -> dict:
@@ -33,13 +24,14 @@ async def generate_attendance_for_date(target_date: str = None, preplanned_only:
     Creates Absent, Holiday, or Leave records for employees who didn't clock in.
     """
     try:
-        today_str = datetime.utcnow().strftime("%Y-%m-%d")
+        company_now = await get_company_now()
+        today_str = company_now.strftime("%Y-%m-%d")
 
         if not target_date:
             if preplanned_only:
                 target_date = today_str
             else:
-                yesterday = datetime.utcnow() - timedelta(days=1)
+                yesterday = company_now - timedelta(days=1)
                 target_date = yesterday.strftime("%Y-%m-%d")
         
         if target_date > today_str:
@@ -253,7 +245,7 @@ async def process_uncompensated_permissions():
             "status": "Approved",
             "leave_duration_type": "Permission",
             "is_compensated": {"$ne": True},
-            "start_date": {"$lt": datetime.utcnow().strftime("%Y-%m-%d")}
+            "start_date": {"$lt": (await get_company_now()).strftime("%Y-%m-%d")}
         }).to_list(length=None)
         
         lop_type = await leave_types_collection.find_one({"code": "LOP"})

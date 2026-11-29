@@ -9,7 +9,7 @@ from app.database import (
     attendance_collection
 )
 from app.models import LeaveRequestCreate, LeaveRequestUpdate
-from app.utils import normalize, get_employee_basic_details
+from app.utils import normalize, get_employee_basic_details, get_company_now
 import traceback
 
 
@@ -597,7 +597,7 @@ class LeaveRequestService:
                     start_dt = datetime.strptime(update_data["start_date"], "%Y-%m-%d").date()
                 except ValueError:
                     start_dt = datetime.fromisoformat(update_data["start_date"]).date()
-                if start_dt < datetime.now().date():
+                if start_dt < (await get_company_now()).date():
                     return None, "Cannot set start date to a past date."
 
             if "start_date" in update_data or "end_date" in update_data:

@@ -9,6 +9,7 @@ from app.helper.file_handler import save_upload_file
 from app.services.leave_email_service import send_leave_application_email, send_leave_status_email
 from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
+from app.utils import get_company_now
 
 router = APIRouter(prefix="/leave-requests", tags=["leave-requests"], dependencies=[Depends(verify_token)])
 
@@ -38,7 +39,7 @@ async def create_leave_request(
         except ValueError:
             return error_response(message="Invalid start date format. Use YYYY-MM-DD.", status_code=400)
 
-    if start_dt < datetime.now().date():
+    if start_dt < (await get_company_now()).date():
         return error_response(message="Cannot apply for leave on a past date.", status_code=400)
 
     attachment_path = None
