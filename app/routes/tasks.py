@@ -75,7 +75,7 @@ async def create_task(
                 "project_id": project_id,
                 "assigned_by": assigner_id,
             },
-            url="/tasks",
+            url="/task/board",
         )
 
     return success_response(message="Task created successfully", data=data, status_code=201)
@@ -195,7 +195,7 @@ async def update_task(
                     "project_id": data.get("project_id"),
                     "assigned_by": assigner_id,
                 },
-                url="/tasks",
+                url="/task/board",
             )
 
     return success_response(message="Task updated successfully", data=data)
