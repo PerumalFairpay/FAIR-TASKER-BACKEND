@@ -102,11 +102,13 @@ async def get_all_attendance(
     month: Optional[str] = None,
     employee_id: Optional[str] = None,
     status: Optional[str] = None,
+    department: Optional[str] = None,
 ):
     result, error = await AttendanceService.list(
         month=month,
         employee_id=employee_id,
         status=status,
+        department=department,
     )
     if error:
         return error_response(message=f"Server Error: {error}", status_code=500)

@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, Query, Path
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Path
 from fastapi.responses import JSONResponse
 from typing import Optional
 from app.models import WFHRequestCreate, WFHRequestStatusUpdate
 from app.services.api.wfh_request import WFHRequestService
+from app.services.wfh_email_service import send_wfh_application_email, send_wfh_status_email
+from app.services.notification_helper import NotificationHelper
 from app.helper.response_helper import success_response, error_response
 from app.auth import verify_token, get_current_user
 from app.utils import normalize
@@ -22,6 +24,7 @@ router = APIRouter(
 )
 async def create_wfh_request(
     request: WFHRequestCreate,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user)
 ):
     employee_id = current_user.get("employee_id") or current_user.get("id")
@@ -31,6 +34,36 @@ async def create_wfh_request(
     if error:
         status_code = 400 if ("already exists" in error.lower() or "cannot" in error.lower() or "invalid" in error.lower()) else 500
         return error_response(message=error, status_code=status_code)
+
+    employee_email = (data or {}).get("employee_email") or current_user.get("email")
+    if employee_email:
+        background_tasks.add_task(
+            send_wfh_application_email,
+            employee_name=(data or {}).get("employee_name") or current_user.get("name") or "Employee",
+            employee_email=employee_email,
+            request_type=(data or {}).get("request_type") or request.request_type,
+            start_date=str((data or {}).get("start_date") or request.start_date),
+            end_date=str((data or {}).get("end_date") or request.end_date),
+            total_days=(data or {}).get("total_days", 0),
+            reason=(data or {}).get("reason") or request.reason,
+        )
+
+    emp_name = (data or {}).get("employee_name") or current_user.get("name") or "Employee"
+    req_type = (data or {}).get("request_type") or request.request_type
+    s_date = str((data or {}).get("start_date") or request.start_date)
+    e_date = str((data or {}).get("end_date") or request.end_date)
+    total_days = (data or {}).get("total_days", 0)
+    NotificationHelper.trigger_role_notification(
+        roles=["admin"],
+        title="New WFH Request",
+        body=f"{emp_name} requested {req_type} ({s_date} to {e_date}, {total_days} day(s)).",
+        notification_type="wfh_request",
+        data={
+            "wfh_request_id": str((data or {}).get("id") or (data or {}).get("_id", "")),
+            "status": "Pending",
+        },
+        url="/wfh-requests",
+    )
 
     return success_response(message="Work From Home request submitted successfully", data=data, status_code=201)
 
@@ -99,6 +132,7 @@ async def get_wfh_request_by_id(
 async def update_wfh_status(
     wfh_id: str = Path(..., description="The MongoDB ObjectId of the WFH request", example="6741b61c8a149b25d0123456"),
     status_update: WFHRequestStatusUpdate = ...,
+    background_tasks: BackgroundTasks = None,
     current_user: dict = Depends(get_current_user)
 ):
     role_val = current_user.get("role")
@@ -120,6 +154,44 @@ async def update_wfh_status(
     if error:
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 400
         return error_response(message=error, status_code=status_code)
+
+    emp_details = (data or {}).get("employee_details") or {}
+    employee_email = (data or {}).get("employee_email") or emp_details.get("email")
+    if background_tasks and employee_email:
+        background_tasks.add_task(
+            send_wfh_status_email,
+            employee_name=(data or {}).get("employee_name") or emp_details.get("name") or "Employee",
+            employee_email=employee_email,
+            request_type=(data or {}).get("request_type") or "WFH",
+            start_date=str((data or {}).get("start_date") or ""),
+            end_date=str((data or {}).get("end_date") or ""),
+            status=status_update.status,
+            rejection_reason=status_update.rejection_reason,
+        )
+
+    normalized_status = status_update.status.lower()
+    if normalized_status in ("approved", "rejected"):
+        status_label = "Approved" if normalized_status == "approved" else "Rejected"
+        req_type = (data or {}).get("request_type") or "WFH"
+        notif_body = (
+            f"Your {req_type} request ({(data or {}).get('start_date', '')} to {(data or {}).get('end_date', '')}) "
+            f"has been {status_label.lower()}."
+        )
+        if normalized_status == "rejected" and status_update.rejection_reason:
+            notif_body += f" Reason: {status_update.rejection_reason}"
+
+        NotificationHelper.trigger_employee_notification(
+            employee_id=str((data or {}).get("employee_id", "")) or None,
+            email=employee_email,
+            title=f"WFH Request {status_label}",
+            body=notif_body,
+            notification_type=f"wfh_request_{normalized_status}",
+            data={
+                "wfh_request_id": str((data or {}).get("id") or (data or {}).get("_id", wfh_id)),
+                "status": status_label,
+            },
+            url="/wfh-requests",
+        )
 
     msg = f"WFH request {status_update.status} successfully"
     if status_update.status == "Approved":

@@ -1,10 +1,21 @@
 from typing import Dict, Any, List, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, timedelta
 from bson import ObjectId
 from app.database import shifts_collection
 from app.models import ShiftCreate, ShiftUpdate
 from app.utils import normalize
 import traceback
+
+
+def _calculate_shift_duration(start_time: str, end_time: str) -> float:
+    try:
+        s_start = datetime.strptime(start_time, "%H:%M")
+        s_end = datetime.strptime(end_time, "%H:%M")
+        if s_end < s_start:
+            s_end += timedelta(days=1)
+        return round((s_end - s_start).total_seconds() / 3600, 2)
+    except Exception:
+        return 9.00
 
 
 class ShiftService:
@@ -13,6 +24,8 @@ class ShiftService:
     async def create(shift_in: ShiftCreate) -> Tuple[Optional[dict], Optional[str]]:
         try:
             data = shift_in.dict()
+            if data.get("shift_duration") is None:
+                data["shift_duration"] = _calculate_shift_duration(data["start_time"], data["end_time"])
             data["is_deleted"] = False
             data["deleted_at"] = None
             data["created_at"] = datetime.utcnow()
@@ -60,6 +73,12 @@ class ShiftService:
 
             update_data = {k: v for k, v in shift_in.dict().items() if v is not None}
             if update_data:
+                if ("start_time" in update_data or "end_time" in update_data) and "shift_duration" not in update_data:
+                    existing, _ = await ShiftService.get(shift_id)
+                    if existing:
+                        s_time = update_data.get("start_time", existing.get("start_time", "09:00"))
+                        e_time = update_data.get("end_time", existing.get("end_time", "18:00"))
+                        update_data["shift_duration"] = _calculate_shift_duration(s_time, e_time)
                 update_data["updated_at"] = datetime.utcnow()
                 result = await shifts_collection.update_one(
                     {"_id": ObjectId(shift_id), "is_deleted": {"$ne": True}},

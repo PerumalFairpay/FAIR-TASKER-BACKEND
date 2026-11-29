@@ -6,7 +6,7 @@ from app.database import (
     employees_collection
 )
 from app.models import WFHRequestCreate, WFHRequestUpdate, WFHRequestStatusUpdate
-from app.utils import normalize, get_employee_basic_details
+from app.utils import normalize, get_employee_basic_details, get_company_now, utc_now_iso
 import traceback
 
 
@@ -44,7 +44,7 @@ class WFHRequestService:
             if not start_dt:
                 return None, "Invalid start date format. Use YYYY-MM-DD."
 
-            if start_dt.date() < datetime.now().date():
+            if start_dt.date() < (await get_company_now()).date():
                 return None, "Cannot request Work From Home for past dates."
 
             end_date_val = None
@@ -270,8 +270,8 @@ class WFHRequestService:
         back to their previous work_mode (default: Office).
         """
         try:
-            today_str = datetime.now().date().isoformat()
-            now_iso = datetime.utcnow().isoformat()
+            today_str = (await get_company_now()).date().isoformat()
+            now_iso = utc_now_iso()
 
             # Find all Approved, Temporary requests where end_date < today and not yet reverted
             expired_requests = await wfh_requests_collection.find({

@@ -286,4 +286,14 @@ class VectorStoreService:
         except Exception as e:
             logger.error(f"Failed to delete vectors: {str(e)}")
 
+    async def ping(self):
+        """Lightweight health check to keep the Qdrant cluster active."""
+        if not self.client:
+            return
+        try:
+            await asyncio.to_thread(self.client.get_collections)
+            logger.info("Qdrant keep-alive ping succeeded")
+        except Exception as e:
+            logger.warning(f"Qdrant keep-alive ping failed: {str(e)}")
+
 vector_store_service = VectorStoreService()
