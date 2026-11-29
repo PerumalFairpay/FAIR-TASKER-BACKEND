@@ -414,14 +414,17 @@ class AttendanceService:
 
                     shift_duration = 9.00
                     if shift:
-                        try:
-                            s_start = datetime.strptime(shift.get("start_time", "09:00"), "%H:%M")
-                            s_end = datetime.strptime(shift.get("end_time", "18:00"), "%H:%M")
-                            if s_end < s_start:
-                                s_end += timedelta(days=1)
-                            shift_duration = (s_end - s_start).total_seconds() / 3600
-                        except Exception:
-                            shift_duration = 9.00
+                        if shift.get("shift_duration") is not None:
+                            shift_duration = float(shift["shift_duration"])
+                        else:
+                            try:
+                                s_start = datetime.strptime(shift.get("start_time", "09:00"), "%H:%M")
+                                s_end = datetime.strptime(shift.get("end_time", "18:00"), "%H:%M")
+                                if s_end < s_start:
+                                    s_end += timedelta(days=1)
+                                shift_duration = (s_end - s_start).total_seconds() / 3600
+                            except Exception:
+                                shift_duration = 9.00
 
                     overtime = max(0.0, total_work_hours - shift_duration)
                     update_data["overtime_hours"] = round(overtime, 2)
@@ -581,7 +584,8 @@ class AttendanceService:
                 r_norm["employee_details"] = get_employee_basic_details(emp_data) if emp_data else None
                 result.append(r_norm)
 
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=employee_id)
+            canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id
+            metrics = await AttendanceService.get_dashboard_metrics(employee_id=canonical_emp_id)
 
             return {"data": result, "metrics": metrics}, None
         except Exception as e:
