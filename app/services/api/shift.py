@@ -37,15 +37,25 @@ class ShiftService:
             return None, str(e)
 
     @staticmethod
-    async def list() -> Tuple[Optional[List[dict]], Optional[str]]:
+    async def list(page: int = 1, limit: int = 10) -> Tuple[Optional[List[dict]], Optional[dict], Optional[str]]:
         try:
-            shifts = await shifts_collection.find(
-                {"is_deleted": {"$ne": True}}
-            ).to_list(length=None)
-            return [normalize(s) for s in shifts], None
+            query = {"is_deleted": {"$ne": True}}
+            total_items = await shifts_collection.count_documents(query)
+            skip = (page - 1) * limit
+            shifts = await shifts_collection.find(query).skip(skip).limit(limit).to_list(length=limit)
+
+            total_pages = (total_items + limit - 1) // limit if limit > 0 else 0
+            meta = {
+                "current_page": page,
+                "total_pages": total_pages,
+                "total_items": total_items,
+                "limit": limit
+            }
+
+            return [normalize(s) for s in shifts], meta, None
         except Exception as e:
             traceback.print_exc()
-            return None, str(e)
+            return None, None, str(e)
 
     @staticmethod
     async def get(shift_id: str) -> Tuple[Optional[dict], Optional[str]]:
