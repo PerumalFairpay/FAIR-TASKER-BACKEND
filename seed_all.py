@@ -1,6 +1,6 @@
 import asyncio
 import sys
-from seed_permissions import seed_permissions
+from seed_permissions import seed as seed_permissions
 from seed_leave_types import seed_leave_types
 from seed_admin import seed_admin
 from seed_settings import seed_settings
