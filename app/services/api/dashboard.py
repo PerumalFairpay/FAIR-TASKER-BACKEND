@@ -11,7 +11,7 @@ from app.database import (
     tasks_collection,
     holidays_collection
 )
-from app.utils import normalize
+from app.utils import normalize, get_company_now
 import traceback
 
 
@@ -22,7 +22,8 @@ class DashboardService:
         try:
             role_val = current_user.get("role", "employee")
             user_role = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "employee").lower()
-            today_str = datetime.utcnow().strftime("%Y-%m-%d")
+            company_now = await get_company_now()
+            today_str = company_now.strftime("%Y-%m-%d")
 
             # Common Data: Upcoming Holidays
             all_holidays_raw = await holidays_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
@@ -37,8 +38,8 @@ class DashboardService:
 
             if user_role in ["admin", "super_admin"]:
                 # --- ADMIN DASHBOARD ---
-                now_utc = datetime.utcnow()
-                today_str = now_utc.strftime("%Y-%m-%d")
+                now_utc = company_now.replace(tzinfo=None)
+                today_str = company_now.strftime("%Y-%m-%d")
 
                 # 1. Employee Analytics
                 employees_raw = await employees_collection.find({"is_deleted": {"$ne": True}}).limit(1000).to_list(length=1000)
@@ -482,7 +483,7 @@ class DashboardService:
                     emp_profile.pop(k, None)
 
                 # Greeting Logic
-                hour = (datetime.utcnow().hour + 5) % 24
+                hour = company_now.hour
                 greeting_text = "Good Morning"
                 period = "Morning"
                 if 12 <= hour < 17:
@@ -519,8 +520,8 @@ class DashboardService:
                 greeting_obj = {"greeting_text": greeting_text, "message": message}
 
                 # Work Hours & Attendance Metrics
-                start_of_month = datetime.utcnow().replace(day=1).strftime("%Y-%m-%d")
-                today_dt = datetime.utcnow()
+                today_dt = company_now.replace(tzinfo=None)
+                start_of_month = today_dt.replace(day=1).strftime("%Y-%m-%d")
                 today_str = today_dt.strftime("%Y-%m-%d")
                 start_of_week = (today_dt - timedelta(days=today_dt.weekday())).strftime("%Y-%m-%d")
 
@@ -696,7 +697,7 @@ class DashboardService:
                 all_employees_raw = await employees_collection.find({"is_deleted": {"$ne": True}}).limit(1000).to_list(length=1000)
                 all_employees = [normalize(e) for e in all_employees_raw]
                 birthdays = []
-                today_date = datetime.utcnow()
+                today_date = company_now.replace(tzinfo=None)
                 for e in all_employees:
                     dob_str = e.get("date_of_birth")
                     if dob_str:

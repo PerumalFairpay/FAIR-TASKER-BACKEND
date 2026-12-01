@@ -6,6 +6,7 @@ from pymongo import UpdateOne
 import pandas as pd
 import io
 import traceback
+import uuid
 from app.database import (
     attendance_collection,
     employees_collection,
@@ -20,9 +21,19 @@ from app.models import (
     AttendanceCreate,
     AttendanceUpdate,
     AttendanceAdminEdit,
-    BiometricLogItem
+    BiometricLogItem,
+    BreakRequest,
 )
-from app.utils import normalize, get_employee_basic_details
+from app.utils import (
+    normalize,
+    get_employee_basic_details,
+    get_company_now,
+    get_company_timezone_name,
+    parse_to_utc_datetime,
+    resolve_timezone,
+    to_utc_iso,
+    utc_now_iso,
+)
 
 
 class AttendanceService:
@@ -30,7 +41,7 @@ class AttendanceService:
     @staticmethod
     async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
         try:
-            today = datetime.now().date()
+            today = (await get_company_now()).date()
             start_of_today = today.strftime("%Y-%m-%d")
             start_of_month = today.replace(day=1).strftime("%Y-%m-%d")
             start_of_year = today.replace(month=1, day=1).strftime("%Y-%m-%d")
@@ -161,14 +172,11 @@ class AttendanceService:
                 if l_conf:
                     late_grace_period = l_conf.get("value", 15)
 
-            tz_conf = await system_configurations_collection.find_one({"key": "company_timezone"})
-            timezone_name = tz_conf.get("value", "UTC") if tz_conf else "UTC"
-            try:
-                tz = ZoneInfo(timezone_name)
-            except Exception:
-                tz = ZoneInfo("UTC")
+            timezone_name = await get_company_timezone_name()
+            tz = resolve_timezone(timezone_name)
 
-            clock_in_dt = datetime.fromisoformat(attendance.clock_in.replace("Z", "+00:00"))
+            attendance_data["clock_in"] = to_utc_iso(attendance.clock_in, timezone_name)
+            clock_in_dt = parse_to_utc_datetime(attendance_data["clock_in"], timezone_name)
             clock_in_local = clock_in_dt.astimezone(tz)
             clock_in_time = clock_in_local.time()
 
@@ -306,45 +314,91 @@ class AttendanceService:
             return None, None, str(e)
 
     @staticmethod
-    async def clock_out(attendance: AttendanceUpdate, employee_id: str, date: str) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
-        try:
-            target_emp_id = employee_id
-            emp = await employees_collection.find_one({
-                "is_deleted": {"$ne": True},
-                "$or": [
-                    {"employee_no_id": employee_id},
-                    {"_id": ObjectId(employee_id) if ObjectId.is_valid(employee_id) else "000000000000000000000000"}
-                ]
-            })
-            if emp:
-                target_emp_id = str(emp["_id"])
+    async def _resolve_employee_and_attendance(employee_id: str, date: str) -> Tuple[Optional[dict], str, Optional[dict]]:
+        """Resolve employee document, canonical employee_id, and active attendance record for a date."""
+        target_emp_id = employee_id
+        emp = await employees_collection.find_one({
+            "is_deleted": {"$ne": True},
+            "$or": [
+                {"employee_no_id": employee_id},
+                {"_id": ObjectId(employee_id) if ObjectId.is_valid(employee_id) else "000000000000000000000000"}
+            ]
+        })
+        if emp:
+            target_emp_id = str(emp["_id"])
 
+        existing = await attendance_collection.find_one({
+            "employee_id": target_emp_id,
+            "date": date,
+            "is_deleted": {"$ne": True}
+        })
+        if not existing:
             existing = await attendance_collection.find_one({
-                "employee_id": target_emp_id,
+                "employee_id": employee_id,
                 "date": date,
                 "is_deleted": {"$ne": True}
             })
-            if not existing:
-                existing = await attendance_collection.find_one({
-                    "employee_id": employee_id,
-                    "date": date,
-                    "is_deleted": {"$ne": True}
-                })
+        return emp, target_emp_id, existing
+
+    @staticmethod
+    def _close_active_break(
+        breaks: List[dict], end_time_str: str, notes: Optional[str] = None
+    ) -> Tuple[List[dict], float, bool, Optional[str]]:
+        """Close the active break entry and recompute total_break_hours without altering work hours."""
+        updated_breaks = [dict(b) for b in (breaks or [])]
+        active_idx = next((i for i, b in enumerate(updated_breaks) if not b.get("end_time")), None)
+        if active_idx is None:
+            total_hours = round(sum(float(b.get("duration_minutes", 0.0)) for b in updated_breaks) / 60, 2)
+            return updated_breaks, total_hours, False, None
+
+        active_break = updated_breaks[active_idx]
+        start_dt = parse_to_utc_datetime(active_break["start_time"])
+        normalized_end = to_utc_iso(end_time_str)
+        end_dt = parse_to_utc_datetime(normalized_end)
+        if end_dt < start_dt:
+            return updated_breaks, 0.0, False, "Break end time cannot be earlier than start time"
+
+        duration_minutes = round((end_dt - start_dt).total_seconds() / 60, 2)
+        active_break["end_time"] = normalized_end
+        active_break["duration_minutes"] = duration_minutes
+        if notes is not None:
+            active_break["notes"] = notes
+
+        total_hours = round(sum(float(b.get("duration_minutes", 0.0)) for b in updated_breaks) / 60, 2)
+        return updated_breaks, total_hours, True, None
+
+    @staticmethod
+    async def clock_out(attendance: AttendanceUpdate, employee_id: str, date: str) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
+        try:
+            emp, target_emp_id, existing = await AttendanceService._resolve_employee_and_attendance(employee_id, date)
 
             if not existing:
                 return None, None, "No clock-in record found for this date"
 
+            tz_name = await get_company_timezone_name()
             update_data = {k: v for k, v in attendance.dict().items() if v is not None}
+            if attendance.clock_out:
+                update_data["clock_out"] = to_utc_iso(attendance.clock_out, tz_name)
             if attendance.location:
                 update_data["location"] = attendance.location
 
+            # Auto-close any open break at clock-out time (without subtracting from total_work_hours)
+            if existing.get("is_on_break") or any(not b.get("end_time") for b in existing.get("breaks", [])):
+                closed_breaks, total_break_hours, _, break_err = AttendanceService._close_active_break(
+                    existing.get("breaks", []), update_data.get("clock_out", attendance.clock_out)
+                )
+                if not break_err:
+                    update_data["breaks"] = closed_breaks
+                    update_data["total_break_hours"] = total_break_hours
+                    update_data["is_on_break"] = False
+
             start_str = existing.get("clock_in")
-            end_str = attendance.clock_out
+            end_str = update_data.get("clock_out")
 
             if start_str and end_str:
                 try:
-                    start_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
-                    end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                    start_dt = parse_to_utc_datetime(start_str, tz_name)
+                    end_dt = parse_to_utc_datetime(end_str, tz_name)
                     duration = (end_dt - start_dt).total_seconds() / 3600
                     total_work_hours = round(duration, 2)
                     update_data["total_work_hours"] = total_work_hours
@@ -360,14 +414,17 @@ class AttendanceService:
 
                     shift_duration = 9.00
                     if shift:
-                        try:
-                            s_start = datetime.strptime(shift.get("start_time", "09:00"), "%H:%M")
-                            s_end = datetime.strptime(shift.get("end_time", "18:00"), "%H:%M")
-                            if s_end < s_start:
-                                s_end += timedelta(days=1)
-                            shift_duration = (s_end - s_start).total_seconds() / 3600
-                        except Exception:
-                            shift_duration = 9.00
+                        if shift.get("shift_duration") is not None:
+                            shift_duration = float(shift["shift_duration"])
+                        else:
+                            try:
+                                s_start = datetime.strptime(shift.get("start_time", "09:00"), "%H:%M")
+                                s_end = datetime.strptime(shift.get("end_time", "18:00"), "%H:%M")
+                                if s_end < s_start:
+                                    s_end += timedelta(days=1)
+                                shift_duration = (s_end - s_start).total_seconds() / 3600
+                            except Exception:
+                                shift_duration = 9.00
 
                     overtime = max(0.0, total_work_hours - shift_duration)
                     update_data["overtime_hours"] = round(overtime, 2)
@@ -389,10 +446,74 @@ class AttendanceService:
             return None, None, str(e)
 
     @staticmethod
+    async def toggle_break(payload: BreakRequest, employee_id: str) -> Tuple[Optional[dict], Optional[str], Optional[str]]:
+        try:
+            tz_name = await get_company_timezone_name()
+            ts = to_utc_iso(payload.timestamp, tz_name) if payload.timestamp else utc_now_iso()
+            target_date = payload.date or parse_to_utc_datetime(ts).astimezone(resolve_timezone(tz_name)).strftime("%Y-%m-%d")
+
+            emp, _, existing = await AttendanceService._resolve_employee_and_attendance(employee_id, target_date)
+            if not existing or not existing.get("clock_in"):
+                return None, None, "No active clock-in record found for this date"
+            if existing.get("clock_out"):
+                return None, None, "Cannot manage breaks after clocking out"
+
+            breaks = list(existing.get("breaks") or [])
+            has_active_break = bool(existing.get("is_on_break") or any(not b.get("end_time") for b in breaks))
+
+            action = payload.action or ("end" if has_active_break else "start")
+
+            if action == "start":
+                if has_active_break:
+                    return None, None, "You already have an active break"
+
+                breaks.append({
+                    "id": str(uuid.uuid4()),
+                    "break_type": payload.break_type or "Break",
+                    "start_time": ts,
+                    "end_time": None,
+                    "duration_minutes": 0.0,
+                    "notes": payload.notes,
+                })
+                update_fields = {
+                    "breaks": breaks,
+                    "is_on_break": True,
+                    "updated_at": datetime.utcnow(),
+                }
+                action_taken = "started"
+            else:
+                closed_breaks, total_break_hours, had_active, break_err = AttendanceService._close_active_break(
+                    breaks, ts, notes=payload.notes
+                )
+                if break_err:
+                    return None, None, break_err
+                if not had_active:
+                    return None, None, "No active break found to end"
+
+                update_fields = {
+                    "breaks": closed_breaks,
+                    "total_break_hours": total_break_hours,
+                    "is_on_break": False,
+                    "updated_at": datetime.utcnow(),
+                }
+                action_taken = "ended"
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated_record = await attendance_collection.find_one({"_id": existing["_id"]})
+            res = normalize(updated_record)
+            if emp:
+                res["employee_details"] = get_employee_basic_details(emp)
+            return res, action_taken, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, None, str(e)
+
+    @staticmethod
     async def list(
         month: Optional[str] = None,
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
+        department: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             # Determine start and end date based on month (format: YYYY-MM) or default to current month
@@ -443,6 +564,18 @@ class AttendanceService:
             if status:
                 query["status"] = status
 
+            if department and not employee_id:
+                dept_emps = await employees_collection.find(
+                    {"department": department, "is_deleted": {"$ne": True}},
+                    {"_id": 1, "employee_no_id": 1}
+                ).to_list(length=None)
+                dept_emp_ids = []
+                for de in dept_emps:
+                    dept_emp_ids.append(str(de["_id"]))
+                    if de.get("employee_no_id"):
+                        dept_emp_ids.append(str(de["employee_no_id"]))
+                query["employee_id"] = {"$in": dept_emp_ids}
+
             records = (
                 await attendance_collection.find(query)
                 .sort("date", -1)
@@ -464,7 +597,8 @@ class AttendanceService:
                 r_norm["employee_details"] = get_employee_basic_details(emp_data) if emp_data else None
                 result.append(r_norm)
 
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=employee_id)
+            canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id
+            metrics = await AttendanceService.get_dashboard_metrics(employee_id=canonical_emp_id)
 
             return {"data": result, "metrics": metrics}, None
         except Exception as e:
@@ -497,11 +631,12 @@ class AttendanceService:
             if not existing:
                 return None, "Attendance record not found"
 
+            tz_name = await get_company_timezone_name()
             update_fields = {}
             if data.clock_in is not None:
-                update_fields["clock_in"] = data.clock_in
+                update_fields["clock_in"] = to_utc_iso(data.clock_in, tz_name)
             if data.clock_out is not None:
-                update_fields["clock_out"] = data.clock_out
+                update_fields["clock_out"] = to_utc_iso(data.clock_out, tz_name)
             if data.status is not None:
                 update_fields["status"] = data.status
             if data.attendance_status is not None:
@@ -509,13 +644,13 @@ class AttendanceService:
             if data.notes is not None:
                 update_fields["notes"] = data.notes
 
-            c_in = data.clock_in if data.clock_in is not None else existing.get("clock_in")
-            c_out = data.clock_out if data.clock_out is not None else existing.get("clock_out")
+            c_in = update_fields.get("clock_in") if "clock_in" in update_fields else existing.get("clock_in")
+            c_out = update_fields.get("clock_out") if "clock_out" in update_fields else existing.get("clock_out")
 
             if c_in and c_out:
                 try:
-                    dt_in = datetime.fromisoformat(c_in.replace("Z", "+00:00"))
-                    dt_out = datetime.fromisoformat(c_out.replace("Z", "+00:00"))
+                    dt_in = parse_to_utc_datetime(c_in, tz_name)
+                    dt_out = parse_to_utc_datetime(c_out, tz_name)
                     if dt_out >= dt_in:
                         duration_h = round((dt_out - dt_in).total_seconds() / 3600, 2)
                         update_fields["total_work_hours"] = duration_h
@@ -570,19 +705,19 @@ class AttendanceService:
             processed_count = 0
             errors = []
             sorted_logs = sorted(logs, key=lambda x: x.timestamp)
+            tz_name = await get_company_timezone_name()
+            tz = resolve_timezone(tz_name)
 
             for log in sorted_logs:
                 try:
                     try:
-                        log_time = datetime.fromisoformat(log.timestamp)
+                        log_time_utc = parse_to_utc_datetime(log.timestamp, tz_name)
                     except Exception:
-                        try:
-                            log_time = datetime.strptime(log.timestamp, "%Y-%m-%d %H:%M:%S")
-                        except Exception:
-                            continue
+                        continue
 
-                    date_str = log_time.strftime("%Y-%m-%d")
-                    time_str = log_time.isoformat()
+                    log_time_local = log_time_utc.astimezone(tz)
+                    date_str = log_time_local.strftime("%Y-%m-%d")
+                    time_str = log_time_utc.isoformat().replace("+00:00", "Z")
                     bio_id_str = str(log.user_id).strip()
 
                     employee = await employees_collection.find_one({"biometric_id": bio_id_str, "is_deleted": {"$ne": True}})
@@ -655,7 +790,7 @@ class AttendanceService:
                         mid_h, mid_m = divmod(mid_min, 60)
                         mid_shift_time = _time(mid_h, mid_m)
 
-                        clock_in_time = log_time.time()
+                        clock_in_time = log_time_local.time()
                         approved_leave = await leave_requests_collection.find_one({
                             "employee_id": employee_id,
                             "status": "Approved",
@@ -760,16 +895,16 @@ class AttendanceService:
                         if not attendance or not attendance.get("clock_in"):
                             continue
 
-                        clock_in_time_dt = datetime.fromisoformat(attendance["clock_in"])
-                        if log_time > clock_in_time_dt:
+                        clock_in_time_dt = parse_to_utc_datetime(attendance["clock_in"], tz_name)
+                        if log_time_utc > clock_in_time_dt:
                             should_update = True
                             if attendance.get("clock_out"):
-                                current_clock_out = datetime.fromisoformat(attendance["clock_out"])
-                                if log_time <= current_clock_out:
+                                current_clock_out = parse_to_utc_datetime(attendance["clock_out"], tz_name)
+                                if log_time_utc <= current_clock_out:
                                     should_update = False
 
                             if should_update:
-                                work_duration = log_time - clock_in_time_dt
+                                work_duration = log_time_utc - clock_in_time_dt
                                 total_hours = round(work_duration.total_seconds() / 3600, 2)
                                 await attendance_collection.update_one(
                                     {"_id": attendance["_id"]},

@@ -16,7 +16,7 @@ from app.database import (
     attendance_collection
 )
 from app.models import EmployeeCreate, EmployeeUpdate, EmployeeDocument
-from app.utils import normalize, get_password_hash
+from app.utils import normalize, get_password_hash, get_company_now
 from app.services.api.leave_request import LeaveRequestService
 import traceback
 
@@ -26,7 +26,7 @@ class EmployeeService:
     @staticmethod
     async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
         try:
-            today = datetime.now().date()
+            today = (await get_company_now()).date()
             start_of_today = today.strftime("%Y-%m-%d")
             start_of_month = today.replace(day=1).strftime("%Y-%m-%d")
             start_of_year = today.replace(month=1, day=1).strftime("%Y-%m-%d")

@@ -16,11 +16,11 @@ async def create_shift(shift: ShiftCreate, current_user: dict = Depends(get_curr
 
 
 @router.get("/", dependencies=[Depends(verify_token)])
-async def get_shifts():
-    data, error = await ShiftService.list()
+async def get_shifts(page: int = 1, limit: int = 10):
+    data, meta, error = await ShiftService.list(page=page, limit=limit)
     if error:
         return error_response(message=f"Failed to fetch shifts: {error}", status_code=500)
-    return success_response(message="Shifts fetched successfully", data=data)
+    return success_response(message="Shifts fetched successfully", data=data, meta=meta)
 
 
 @router.get("/{shift_id}", dependencies=[Depends(verify_token)])

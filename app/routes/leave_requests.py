@@ -7,7 +7,9 @@ from app.database import employees_collection
 from app.helper.response_helper import success_response, error_response
 from app.helper.file_handler import save_upload_file
 from app.services.leave_email_service import send_leave_application_email, send_leave_status_email
+from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
+from app.utils import get_company_now
 
 router = APIRouter(prefix="/leave-requests", tags=["leave-requests"], dependencies=[Depends(verify_token)])
 
@@ -37,7 +39,7 @@ async def create_leave_request(
         except ValueError:
             return error_response(message="Invalid start date format. Use YYYY-MM-DD.", status_code=400)
 
-    if start_dt < datetime.now().date():
+    if start_dt < (await get_company_now()).date():
         return error_response(message="Cannot apply for leave on a past date.", status_code=400)
 
     attachment_path = None
@@ -85,6 +87,18 @@ async def create_leave_request(
                 reason=reason
             )
 
+            NotificationHelper.trigger_role_notification(
+                roles=["admin"],
+                title="New Leave Request",
+                body=f"{emp_details.get('name')} requested {lt_details.get('name')} ({start_date} to {end_date}, {data.get('total_days')} day(s)).",
+                notification_type="leave_request",
+                data={
+                    "leave_request_id": str(data.get("id") or data.get("_id", "")),
+                    "status": "Pending",
+                },
+                url="/leave-management/request",
+            )
+
     return success_response(message="Leave request submitted successfully", data=data, status_code=201)
 
 
@@ -92,28 +106,68 @@ async def create_leave_request(
 async def get_leave_requests(
     id: Optional[str] = None,
     status: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
     role_val = current_user.get("role")
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
 
+    target_emp_id = id
     if user_role == "employee":
         emp_no_id = current_user.get("employee_no_id")
         if emp_no_id:
             employee = await employees_collection.find_one({"employee_no_id": emp_no_id, "is_deleted": {"$ne": True}})
             if employee:
-                id = str(employee["_id"])
+                target_emp_id = str(employee["_id"])
             else:
-                return success_response(message="Leave requests fetched successfully", data=[])
+                return success_response(
+                    message="Leave requests fetched successfully",
+                    data=[],
+                    meta={
+                        "current_page": page or 1,
+                        "total_pages": 0,
+                        "total_items": 0,
+                        "limit": limit or 10,
+                        "page": page or 1,
+                        "balances": []
+                    }
+                )
 
-    data, error = await LeaveRequestService.list(employee_id=id, status=status)
+    data, total_items, error = await LeaveRequestService.list(
+        employee_id=target_emp_id,
+        status=status,
+        page=page,
+        limit=limit
+    )
     if error:
         return error_response(message=f"Failed to fetch leave requests: {error}", status_code=500)
 
-    meta = None
-    if user_role == "employee" and id:
-        balances = await LeaveRequestService.get_employee_leave_balances(id)
-        meta = balances
+    # Compute pagination meta
+    meta: dict = {}
+    if limit and limit > 0:
+        current_p = page if (page and page > 0) else 1
+        total_pages = (total_items + limit - 1) // limit
+        meta = {
+            "current_page": current_p,
+            "page": current_p,
+            "total_pages": total_pages,
+            "total_items": total_items,
+            "limit": limit
+        }
+    else:
+        meta = {
+            "current_page": 1,
+            "page": 1,
+            "total_pages": 1 if total_items > 0 else 0,
+            "total_items": total_items,
+            "limit": total_items
+        }
+
+    # If employee, attach their leave balances inside meta as well
+    if user_role == "employee" and target_emp_id:
+        balances = await LeaveRequestService.get_employee_leave_balances(target_emp_id)
+        meta["balances"] = balances
 
     return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
 
@@ -221,6 +275,29 @@ async def update_leave_status(
             status=status_update.status,
             rejection_reason=status_update.rejection_reason
         )
+
+        normalized_status = (status_update.status or "").strip().lower()
+        if normalized_status in ("approved", "rejected"):
+            status_label = "Approved" if normalized_status == "approved" else "Rejected"
+            notif_body = (
+                f"Your {lt_details.get('name')} request ({data.get('start_date')} to {data.get('end_date')}) "
+                f"has been {status_label.lower()}."
+            )
+            if normalized_status == "rejected" and status_update.rejection_reason:
+                notif_body += f" Reason: {status_update.rejection_reason}"
+
+            NotificationHelper.trigger_employee_notification(
+                employee_id=str(data.get("employee_id", "")) or None,
+                email=emp_details.get("email"),
+                title=f"Leave Request {status_label}",
+                body=notif_body,
+                notification_type=f"leave_request_{normalized_status}",
+                data={
+                    "leave_request_id": str(data.get("id") or data.get("_id", leave_request_id)),
+                    "status": status_label,
+                },
+                url="/leave-management/request",
+            )
 
     return success_response(
         message=f"Leave request {status_update.status} successfully",

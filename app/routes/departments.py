@@ -23,6 +23,14 @@ async def get_departments():
     return success_response(message="Departments fetched successfully", data=data)
 
 
+@router.get("/nested")
+async def get_nested_departments():
+    data, error = await DepartmentService.list_nested()
+    if error:
+        return error_response(message=f"Failed to fetch nested departments: {error}", status_code=500)
+    return success_response(message="Nested departments fetched successfully", data=data)
+
+
 @router.get("/{department_id}")
 async def get_department(department_id: str):
     data, error = await DepartmentService.get(department_id)

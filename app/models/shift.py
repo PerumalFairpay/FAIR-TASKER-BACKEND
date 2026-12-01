@@ -9,6 +9,7 @@ class ShiftBase(BaseModel):
     late_threshold_minutes: int = 15
     is_night_shift: bool = False
     department_ids: List[str] = []  # Departments that can use this shift
+    shift_duration: Optional[float] = Field(default=None, description="Shift duration in hours")
 
 class ShiftCreate(ShiftBase):
     pass
@@ -20,6 +21,7 @@ class ShiftUpdate(BaseModel):
     late_threshold_minutes: Optional[int] = None
     is_night_shift: Optional[bool] = None
     department_ids: Optional[List[str]] = None
+    shift_duration: Optional[float] = None
 
 class ShiftResponse(ShiftBase):
     id: str
