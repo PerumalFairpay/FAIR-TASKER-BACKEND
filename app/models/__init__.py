@@ -23,6 +23,8 @@ from .attendance import (
     AttendanceResponse,
     BiometricLogItem,
     BiometricSyncRequest,
+    OvertimeRequestCreate,
+    OvertimeReviewUpdate,
 )
 from .system_configuration import SystemConfigurationBase, SystemConfigurationCreate, SystemConfigurationUpdate, SystemConfigurationResponse
 from .nda import NDARequestBase, NDARequestCreate, NDARequestUpdate, NDAStatusUpdate, NDARequestResponse, NDADropdownItem, NDASignatureRequest, NDARegenerateRequest

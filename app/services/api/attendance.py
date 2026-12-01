@@ -23,6 +23,8 @@ from app.models import (
     AttendanceAdminEdit,
     BiometricLogItem,
     BreakRequest,
+    OvertimeRequestCreate,
+    OvertimeReviewUpdate,
 )
 from app.utils import (
     normalize,
@@ -426,8 +428,15 @@ class AttendanceService:
                             except Exception:
                                 shift_duration = 9.00
 
-                    overtime = max(0.0, total_work_hours - shift_duration)
-                    update_data["overtime_hours"] = round(overtime, 2)
+                    overtime = round(max(0.0, total_work_hours - shift_duration), 2)
+                    update_data["overtime_hours"] = overtime
+                    if overtime > 0:
+                        if existing.get("ot_status") not in ("Approved", "Rejected"):
+                            update_data["ot_status"] = "Pending"
+                            update_data["approved_overtime_hours"] = 0.0
+                    else:
+                        update_data["ot_status"] = None
+                        update_data["approved_overtime_hours"] = 0.0
                 except Exception as e:
                     traceback.print_exc()
 
@@ -673,7 +682,15 @@ class AttendanceService:
                                     shift_dur = (s2 - s1).total_seconds() / 3600
                                 except Exception:
                                     pass
-                        update_fields["overtime_hours"] = max(0.0, round(duration_h - shift_dur, 2))
+                        overtime_val = max(0.0, round(duration_h - shift_dur, 2))
+                        update_fields["overtime_hours"] = overtime_val
+                        if overtime_val > 0:
+                            if existing.get("ot_status") not in ("Approved", "Rejected"):
+                                update_fields["ot_status"] = "Pending"
+                                update_fields["approved_overtime_hours"] = 0.0
+                        else:
+                            update_fields["ot_status"] = None
+                            update_fields["approved_overtime_hours"] = 0.0
                 except Exception:
                     pass
 
@@ -960,6 +977,207 @@ class AttendanceService:
                 }, None
 
             return {"success": True, "count": 0}, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def get_overtime_records(
+        employee_id: Optional[str] = None,
+        ot_status: Optional[str] = None,
+        month: Optional[str] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            base_query: Dict[str, Any] = {
+                "is_deleted": {"$ne": True},
+                "$or": [{"overtime_hours": {"$gt": 0}}, {"ot_status": {"$ne": None}}],
+            }
+            if employee_id:
+                base_query["employee_id"] = employee_id
+            if month:
+                base_query["date"] = {"$regex": f"^{month}"}
+
+            # Metrics across the filtered employee/month scope (before status filter)
+            all_docs = await attendance_collection.find(base_query).to_list(length=None)
+            pending_cnt = 0
+            approved_cnt = 0
+            rejected_cnt = 0
+            total_approved_hours = 0.0
+            for d in all_docs:
+                st = d.get("ot_status") or ("Pending" if (d.get("overtime_hours") or 0) > 0 else None)
+                if st == "Pending":
+                    pending_cnt += 1
+                elif st == "Approved":
+                    approved_cnt += 1
+                    total_approved_hours += float(d.get("approved_overtime_hours") or 0.0)
+                elif st == "Rejected":
+                    rejected_cnt += 1
+
+            query = dict(base_query)
+            if ot_status and ot_status.lower() != "all":
+                if ot_status == "Pending":
+                    query = {
+                        "$and": [
+                            base_query,
+                            {"$or": [{"ot_status": "Pending"}, {"ot_status": None, "overtime_hours": {"$gt": 0}}]},
+                        ]
+                    }
+                else:
+                    query["ot_status"] = ot_status
+
+            total = await attendance_collection.count_documents(query)
+            skip = (page - 1) * limit
+            cursor = attendance_collection.find(query).sort("date", -1).skip(skip).limit(limit)
+            docs = await cursor.to_list(length=limit)
+
+            emp_ids = list({d.get("employee_id") for d in docs if d.get("employee_id")})
+            emp_map: Dict[str, Any] = {}
+            if emp_ids:
+                obj_ids = [ObjectId(eid) for eid in emp_ids if ObjectId.is_valid(eid)]
+                emp_cursor = employees_collection.find({
+                    "$or": [
+                        {"_id": {"$in": obj_ids}},
+                        {"employee_id": {"$in": emp_ids}},
+                        {"id": {"$in": emp_ids}},
+                    ]
+                })
+                for emp in await emp_cursor.to_list(length=None):
+                    details = get_employee_basic_details(emp)
+                    emp_map[str(emp["_id"])] = details
+                    if emp.get("employee_id"):
+                        emp_map[str(emp["employee_id"])] = details
+                    if emp.get("id"):
+                        emp_map[str(emp["id"])] = details
+
+            records = []
+            for d in docs:
+                item = normalize(d)
+                if not item.get("ot_status") and (item.get("overtime_hours") or 0) > 0:
+                    item["ot_status"] = "Pending"
+                eid = item.get("employee_id")
+                if eid and eid in emp_map:
+                    item["employee_details"] = emp_map[eid]
+                records.append(item)
+
+            return {
+                "data": records,
+                "metrics": {
+                    "total": len(all_docs),
+                    "pending": pending_cnt,
+                    "approved": approved_cnt,
+                    "rejected": rejected_cnt,
+                    "total_approved_hours": round(total_approved_hours, 2),
+                    "filtered_total": total,
+                    "page": page,
+                    "limit": limit,
+                },
+            }, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def submit_overtime_request(
+        attendance_id: str,
+        employee_id: str,
+        payload: OvertimeRequestCreate,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one({
+                "_id": ObjectId(attendance_id),
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "Attendance record not found"
+
+            if str(existing.get("employee_id")) != str(employee_id):
+                return None, "You can only submit overtime requests for your own attendance records"
+
+            if existing.get("ot_status") == "Approved":
+                return None, "Overtime for this attendance record has already been approved"
+
+            update_fields: Dict[str, Any] = {
+                "ot_reason": payload.ot_reason.strip(),
+                "ot_status": "Pending",
+                "ot_rejection_reason": None,
+                "approved_overtime_hours": 0.0,
+                "updated_at": datetime.utcnow(),
+            }
+            if payload.overtime_hours is not None:
+                update_fields["overtime_hours"] = round(float(payload.overtime_hours), 2)
+            elif (existing.get("overtime_hours") or 0) <= 0:
+                return None, "Overtime hours must be greater than 0 to submit an OT request"
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def review_overtime(
+        attendance_id: str,
+        review: OvertimeReviewUpdate,
+        reviewed_by: str,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one({
+                "_id": ObjectId(attendance_id),
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "Attendance record not found"
+
+            calc_ot = float(existing.get("overtime_hours") or 0.0)
+            if calc_ot <= 0 and not existing.get("ot_status"):
+                return None, "No overtime recorded on this attendance record"
+
+            now_iso = utc_now_iso()
+            update_fields: Dict[str, Any] = {
+                "ot_status": review.status,
+                "ot_reviewed_by": reviewed_by,
+                "ot_reviewed_at": now_iso,
+                "updated_at": datetime.utcnow(),
+            }
+
+            if review.status == "Approved":
+                approved_hrs = (
+                    float(review.approved_overtime_hours)
+                    if review.approved_overtime_hours is not None
+                    else calc_ot
+                )
+                update_fields["approved_overtime_hours"] = round(max(0.0, approved_hrs), 2)
+                update_fields["ot_rejection_reason"] = None
+            else:
+                update_fields["approved_overtime_hours"] = 0.0
+                update_fields["ot_rejection_reason"] = review.rejection_reason
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            res = normalize(updated)
+
+            emp_id = res.get("employee_id")
+            if emp_id:
+                emp = await employees_collection.find_one({
+                    "$or": [
+                        {"_id": ObjectId(emp_id)} if ObjectId.is_valid(emp_id) else {"_id": None},
+                        {"employee_id": emp_id},
+                        {"id": emp_id},
+                    ]
+                })
+                if emp:
+                    res["employee_details"] = get_employee_basic_details(emp)
+
+            return res, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)

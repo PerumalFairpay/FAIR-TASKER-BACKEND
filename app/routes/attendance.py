@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Path, Query, UploadFile
 from typing import Optional
 import pandas as pd
 import io
@@ -8,10 +8,13 @@ from app.models import (
     AttendanceUpdate,
     BiometricSyncRequest,
     BreakRequest,
+    OvertimeRequestCreate,
+    OvertimeReviewUpdate,
 )
 from app.auth import verify_token, get_current_user
 from app.services.api.attendance import AttendanceService
 from app.services.api.employee import EmployeeService
+from app.services.notification_helper import NotificationHelper
 from app.helper.response_helper import success_response, error_response
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
@@ -239,6 +242,8 @@ async def import_attendance(file: UploadFile = File(...)):
                     "status": status,
                     "total_work_hours": total_work_hours,
                     "overtime_hours": overtime_hours,
+                    "ot_status": "Pending" if overtime_hours > 0 else None,
+                    "approved_overtime_hours": 0.0,
                     "notes": str(row.get("Remarks", "")) if not pd.isna(row.get("Remarks")) else None,
                     "device_type": "Biometric",
                     "location": "At Office",
@@ -263,3 +268,121 @@ async def import_attendance(file: UploadFile = File(...)):
         )
     except Exception as e:
         return error_response(message=f"Server Error: {str(e)}", status_code=500)
+
+
+@router.get("/overtime/all", dependencies=[Depends(verify_token)])
+async def get_overtime_records(
+    employee_id: Optional[str] = Query(None, description="Filter by employee ID (Admin/HR only)"),
+    status: Optional[str] = Query(None, description="Filter by OT status: All, Pending, Approved, Rejected"),
+    month: Optional[str] = Query(None, description="Filter by month in YYYY-MM format"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    if user_role == "employee":
+        employee_id = current_user.get("employee_no_id") or current_user.get("id")
+
+    result, error = await AttendanceService.get_overtime_records(
+        employee_id=employee_id,
+        ot_status=status,
+        month=month,
+        page=page,
+        limit=limit,
+    )
+    if error:
+        return error_response(message=f"Server Error: {error}", status_code=500)
+
+    return success_response(
+        message="Overtime records fetched successfully",
+        data=(result or {}).get("data", []),
+        meta=(result or {}).get("metrics"),
+    )
+
+
+@router.post("/{attendance_id}/overtime/request", dependencies=[Depends(verify_token)])
+async def submit_overtime_request(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    payload: OvertimeRequestCreate = ...,
+    current_user: dict = Depends(get_current_user),
+):
+    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    data, error = await AttendanceService.submit_overtime_request(
+        attendance_id=attendance_id,
+        employee_id=employee_id,
+        payload=payload,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            403 if "only submit" in lower_err else (
+                400 if "invalid" in lower_err or "already" in lower_err or "greater than" in lower_err else 500
+            )
+        )
+        return error_response(message=error, status_code=status_code)
+
+    emp_name = current_user.get("name") or "Employee"
+    ot_hours = (data or {}).get("overtime_hours", 0.0)
+    ot_date = (data or {}).get("date", "")
+    NotificationHelper.trigger_role_notification(
+        roles=["admin"],
+        title="Overtime Approval Request",
+        body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
+        notification_type="overtime_request",
+        data={"attendance_id": attendance_id, "status": "Pending"},
+        url="/attendance",
+    )
+
+    return success_response(message="Overtime request submitted successfully", data=data)
+
+
+@router.patch("/{attendance_id}/overtime/review", dependencies=[Depends(verify_token)])
+async def review_overtime(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    review: OvertimeReviewUpdate = ...,
+    current_user: dict = Depends(get_current_user),
+):
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    user_perms = current_user.get("permissions", [])
+
+    is_admin_or_hr = user_role in ["admin", "super_admin", "hr"]
+    has_perm = "attendance:access" in user_perms or "attendance:edit" in user_perms
+    if not is_admin_or_hr and not has_perm:
+        return error_response(
+            message="Only administrators or authorized managers can approve or reject overtime.",
+            status_code=403,
+        )
+
+    reviewer_name = current_user.get("name") or current_user.get("email") or str(current_user.get("_id"))
+    data, error = await AttendanceService.review_overtime(
+        attendance_id=attendance_id,
+        review=review,
+        reviewed_by=reviewer_name,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            400 if "invalid" in lower_err or "no overtime" in lower_err else 500
+        )
+        return error_response(message=error, status_code=status_code)
+
+    emp_id = (data or {}).get("employee_id")
+    ot_date = (data or {}).get("date", "")
+    approved_hrs = (data or {}).get("approved_overtime_hours", 0.0)
+    if emp_id:
+        NotificationHelper.trigger_user_notification(
+            user_id=emp_id,
+            title=f"Overtime {review.status}",
+            body=(
+                f"Your overtime on {ot_date} was approved ({approved_hrs}h)."
+                if review.status == "Approved"
+                else f"Your overtime on {ot_date} was rejected."
+            ),
+            notification_type="overtime_review",
+            data={"attendance_id": attendance_id, "status": review.status},
+            url="/attendance",
+        )
+
+    return success_response(message=f"Overtime {review.status.lower()} successfully", data=data)

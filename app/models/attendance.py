@@ -42,6 +42,12 @@ class AttendanceBase(BaseModel):
     attendance_status: Optional[str] = None
 
     overtime_hours: float = 0.0
+    ot_status: Optional[str] = None  # Pending | Approved | Rejected
+    approved_overtime_hours: float = 0.0
+    ot_reason: Optional[str] = None
+    ot_rejection_reason: Optional[str] = None
+    ot_reviewed_by: Optional[str] = None
+    ot_reviewed_at: Optional[str] = None
     is_late: bool = False
     is_half_day: bool = False      # True when employee has an approved Half Day leave
     is_permission: bool = False    # True when employee has an approved Permission leave request
@@ -104,3 +110,18 @@ class BiometricLogItem(BaseModel):
 
 class BiometricSyncRequest(BaseModel):
     data: List[BiometricLogItem]
+
+
+class OvertimeRequestCreate(BaseModel):
+    """Payload for an employee submitting/updating an OT reason or claim"""
+
+    ot_reason: str = Field(..., min_length=1, description="Reason or justification for overtime")
+    overtime_hours: Optional[float] = Field(None, ge=0.0, description="Optional claimed OT hours; if omitted, uses calculated overtime_hours")
+
+
+class OvertimeReviewUpdate(BaseModel):
+    """Payload for Admin/HR approving or rejecting an OT record"""
+
+    status: Literal["Approved", "Rejected"]
+    approved_overtime_hours: Optional[float] = Field(None, ge=0.0, description="Approved OT hours (defaults to record overtime_hours when Approved)")
+    rejection_reason: Optional[str] = Field(None, description="Reason if OT is rejected")
