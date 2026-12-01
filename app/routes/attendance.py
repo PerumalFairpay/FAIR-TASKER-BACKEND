@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Path, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Path, UploadFile
 from typing import Optional
 import pandas as pd
 import io
@@ -268,37 +268,6 @@ async def import_attendance(file: UploadFile = File(...)):
         )
     except Exception as e:
         return error_response(message=f"Server Error: {str(e)}", status_code=500)
-
-
-@router.get("/overtime/all", dependencies=[Depends(verify_token)])
-async def get_overtime_records(
-    employee_id: Optional[str] = Query(None, description="Filter by employee ID (Admin/HR only)"),
-    status: Optional[str] = Query(None, description="Filter by OT status: All, Pending, Approved, Rejected"),
-    month: Optional[str] = Query(None, description="Filter by month in YYYY-MM format"),
-    page: int = Query(1, ge=1),
-    limit: int = Query(20, ge=1, le=100),
-    current_user: dict = Depends(get_current_user),
-):
-    role_val = current_user.get("role")
-    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
-    if user_role == "employee":
-        employee_id = current_user.get("employee_no_id") or current_user.get("id")
-
-    result, error = await AttendanceService.get_overtime_records(
-        employee_id=employee_id,
-        ot_status=status,
-        month=month,
-        page=page,
-        limit=limit,
-    )
-    if error:
-        return error_response(message=f"Server Error: {error}", status_code=500)
-
-    return success_response(
-        message="Overtime records fetched successfully",
-        data=(result or {}).get("data", []),
-        meta=(result or {}).get("metrics"),
-    )
 
 
 @router.post("/{attendance_id}/overtime/request", dependencies=[Depends(verify_token)])
