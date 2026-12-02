@@ -286,13 +286,20 @@ async def submit_overtime_request(
         lower_err = error.lower()
         status_code = 404 if "not found" in lower_err else (
             403 if "only submit" in lower_err else (
-                400 if "invalid" in lower_err or "already" in lower_err or "greater than" in lower_err else 500
+                400 if any(k in lower_err for k in (
+                    "invalid",
+                    "already",
+                    "greater than",
+                    "after clocking out",
+                    "no overtime",
+                    "cannot exceed",
+                )) else 500
             )
         )
         return error_response(message=error, status_code=status_code)
 
     emp_name = current_user.get("name") or "Employee"
-    ot_hours = (data or {}).get("overtime_hours", 0.0)
+    ot_hours = (data or {}).get("requested_overtime_hours") or (data or {}).get("overtime_hours", 0.0)
     ot_date = (data or {}).get("date", "")
     NotificationHelper.trigger_role_notification(
         roles=["admin"],

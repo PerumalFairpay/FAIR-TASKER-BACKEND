@@ -436,6 +436,7 @@ class AttendanceService:
                             update_data["approved_overtime_hours"] = 0.0
                     else:
                         update_data["ot_status"] = None
+                        update_data["requested_overtime_hours"] = None
                         update_data["approved_overtime_hours"] = 0.0
                 except Exception as e:
                     traceback.print_exc()
@@ -1004,17 +1005,30 @@ class AttendanceService:
             if existing.get("ot_status") == "Approved":
                 return None, "Overtime for this attendance record has already been approved"
 
+            if not existing.get("clock_out"):
+                return None, "You can only request overtime after clocking out"
+
+            calculated_ot = round(float(existing.get("overtime_hours") or 0.0), 2)
+            if calculated_ot <= 0:
+                return None, "No overtime hours recorded for this attendance record"
+
+            if payload.overtime_hours is not None:
+                requested_ot = round(float(payload.overtime_hours), 2)
+                if requested_ot <= 0:
+                    return None, "Requested overtime hours must be greater than 0"
+                if requested_ot > calculated_ot:
+                    return None, f"Requested overtime hours ({requested_ot}) cannot exceed calculated overtime hours ({calculated_ot})"
+            else:
+                requested_ot = calculated_ot
+
             update_fields: Dict[str, Any] = {
                 "ot_reason": payload.ot_reason.strip(),
+                "requested_overtime_hours": requested_ot,
                 "ot_status": "Pending",
                 "ot_rejection_reason": None,
                 "approved_overtime_hours": 0.0,
                 "updated_at": datetime.utcnow(),
             }
-            if payload.overtime_hours is not None:
-                update_fields["overtime_hours"] = round(float(payload.overtime_hours), 2)
-            elif (existing.get("overtime_hours") or 0) <= 0:
-                return None, "Overtime hours must be greater than 0 to submit an OT request"
 
             await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
             updated = await attendance_collection.find_one({"_id": existing["_id"]})
@@ -1053,10 +1067,15 @@ class AttendanceService:
             }
 
             if review.status == "Approved":
+                default_ot = (
+                    float(existing["requested_overtime_hours"])
+                    if existing.get("requested_overtime_hours") is not None
+                    else calc_ot
+                )
                 approved_hrs = (
                     float(review.approved_overtime_hours)
                     if review.approved_overtime_hours is not None
-                    else calc_ot
+                    else default_ot
                 )
                 update_fields["approved_overtime_hours"] = round(max(0.0, approved_hrs), 2)
                 update_fields["ot_rejection_reason"] = None

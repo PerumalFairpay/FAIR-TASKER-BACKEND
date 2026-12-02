@@ -42,6 +42,7 @@ class AttendanceBase(BaseModel):
     attendance_status: Optional[str] = None
 
     overtime_hours: float = 0.0
+    requested_overtime_hours: Optional[float] = None
     ot_status: Optional[str] = None  # Pending | Approved | Rejected
     approved_overtime_hours: float = 0.0
     ot_reason: Optional[str] = None
