@@ -1,5 +1,5 @@
 from typing import Dict, Any, List, Optional, Tuple
-from app.database import users_collection, employees_collection, password_resets_collection
+from app.database import users_collection, employees_collection, password_resets_collection, attendance_collection
 from app.models import UserLogin
 from app.utils import verify_password, get_password_hash
 from app.auth import create_access_token
@@ -67,6 +67,40 @@ class AuthService:
                     user_copy["employee_id"] = str(employee["_id"])
                     user_copy["employee_no_id"] = employee.get("employee_no_id")
                     user_copy.pop("biometric_id", None)
+
+            valid_ids = [
+                str(v)
+                for v in (
+                    user_copy.get("id"),
+                    user_copy.get("_id"),
+                    user_copy.get("employee_id"),
+                    user_copy.get("employee_no_id"),
+                )
+                if v
+            ]
+            today_attendance = None
+            if valid_ids:
+                from zoneinfo import ZoneInfo
+                from app.utils import get_company_timezone_name
+                tz_name = await get_company_timezone_name()
+                today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+                att = await attendance_collection.find_one({
+                    "employee_id": {"$in": valid_ids},
+                    "date": today_str,
+                    "is_deleted": {"$ne": True},
+                })
+                if att:
+                    today_attendance = {
+                        "id": str(att["_id"]),
+                        "date": att.get("date"),
+                        "clock_in": att.get("clock_in"),
+                        "clock_out": att.get("clock_out"),
+                        "ot_start_time": att.get("ot_start_time"),
+                        "ot_end_time": att.get("ot_end_time"),
+                        "ot_status": att.get("ot_status"),
+                        "overtime_hours": att.get("overtime_hours", 0.0),
+                    }
+            user_copy["today_attendance"] = today_attendance
 
             return user_copy, None
         except Exception as e:
