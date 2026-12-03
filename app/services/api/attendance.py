@@ -604,7 +604,9 @@ class AttendanceService:
             for r in records:
                 r_norm = normalize(r)
                 emp_data = emp_map.get(str(r_norm.get("employee_id")))
-                r_norm["employee_details"] = get_employee_basic_details(emp_data) if emp_data else None
+                if not emp_data:
+                    continue
+                r_norm["employee_details"] = get_employee_basic_details(emp_data)
                 result.append(r_norm)
 
             canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id
