@@ -271,9 +271,8 @@ async def import_attendance(file: UploadFile = File(...)):
         return error_response(message=f"Server Error: {str(e)}", status_code=500)
 
 
-@router.post("/{attendance_id}/overtime/start", dependencies=[Depends(verify_token)])
+@router.post("/overtime/start", dependencies=[Depends(verify_token)])
 async def start_overtime(
-    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
     payload: Optional[OvertimeSessionPayload] = Body(default=None),
     current_user: dict = Depends(get_current_user),
 ):
@@ -284,7 +283,6 @@ async def start_overtime(
         current_user.get("employee_no_id"),
     ]
     data, error = await AttendanceService.start_overtime(
-        attendance_id=attendance_id,
         employee_id=employee_id,
         ot_reason=payload.ot_reason if payload else None,
     )
@@ -304,9 +302,8 @@ async def start_overtime(
     return success_response(message="Overtime started successfully", data=data)
 
 
-@router.post("/{attendance_id}/overtime/stop", dependencies=[Depends(verify_token)])
+@router.post("/overtime/stop", dependencies=[Depends(verify_token)])
 async def stop_overtime(
-    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
     payload: Optional[OvertimeSessionPayload] = Body(default=None),
     current_user: dict = Depends(get_current_user),
 ):
@@ -317,7 +314,6 @@ async def stop_overtime(
         current_user.get("employee_no_id"),
     ]
     data, error = await AttendanceService.stop_overtime(
-        attendance_id=attendance_id,
         employee_id=employee_id,
         ot_reason=payload.ot_reason if payload else None,
     )
@@ -341,7 +337,7 @@ async def stop_overtime(
         title="Overtime Approval Request",
         body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
         notification_type="overtime_request",
-        data={"attendance_id": attendance_id, "status": "Pending"},
+        data={"attendance_id": (data or {}).get("id"), "status": "Pending"},
         url="/attendance",
     )
 
@@ -389,7 +385,7 @@ async def submit_overtime_request(
         title="Overtime Approval Request",
         body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
         notification_type="overtime_request",
-        data={"attendance_id": attendance_id, "status": "Pending"},
+        data={"attendance_id": (data or {}).get("id"), "status": "Pending"},
         url="/attendance",
     )
 

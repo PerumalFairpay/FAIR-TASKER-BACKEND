@@ -983,30 +983,27 @@ class AttendanceService:
             return None, str(e)
 
     @staticmethod
-    @staticmethod
     async def start_overtime(
-        attendance_id: str,
-        employee_id: str,
+        employee_id: Any,
         ot_reason: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
-            if not ObjectId.is_valid(attendance_id):
-                return None, "Invalid attendance ID"
+            valid_ids = (
+                [str(v) for v in employee_id if v]
+                if isinstance(employee_id, (list, set, tuple))
+                else [str(employee_id)]
+            )
+            tz_name = await get_company_timezone_name()
+            from zoneinfo import ZoneInfo
+            today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
 
             existing = await attendance_collection.find_one({
-                "_id": ObjectId(attendance_id),
+                "employee_id": {"$in": valid_ids},
+                "date": today_str,
                 "is_deleted": {"$ne": True},
             })
             if not existing:
-                return None, "Attendance record not found"
-
-            valid_ids = (
-                {str(v) for v in employee_id if v}
-                if isinstance(employee_id, (list, set, tuple))
-                else {str(employee_id)}
-            )
-            if str(existing.get("employee_id")) not in valid_ids:
-                return None, "You can only start overtime for your own attendance records"
+                return None, "No attendance record found for today"
 
             if not existing.get("clock_out"):
                 return None, "You can only start overtime after clocking out"
@@ -1034,28 +1031,26 @@ class AttendanceService:
 
     @staticmethod
     async def stop_overtime(
-        attendance_id: str,
-        employee_id: str,
+        employee_id: Any,
         ot_reason: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
-            if not ObjectId.is_valid(attendance_id):
-                return None, "Invalid attendance ID"
+            valid_ids = (
+                [str(v) for v in employee_id if v]
+                if isinstance(employee_id, (list, set, tuple))
+                else [str(employee_id)]
+            )
+            tz_name = await get_company_timezone_name()
+            from zoneinfo import ZoneInfo
+            today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
 
             existing = await attendance_collection.find_one({
-                "_id": ObjectId(attendance_id),
+                "employee_id": {"$in": valid_ids},
+                "date": today_str,
                 "is_deleted": {"$ne": True},
             })
             if not existing:
-                return None, "Attendance record not found"
-
-            valid_ids = (
-                {str(v) for v in employee_id if v}
-                if isinstance(employee_id, (list, set, tuple))
-                else {str(employee_id)}
-            )
-            if str(existing.get("employee_id")) not in valid_ids:
-                return None, "You can only stop overtime for your own attendance records"
+                return None, "No attendance record found for today"
 
             ot_start = existing.get("ot_start_time")
             if not ot_start or existing.get("ot_end_time"):
