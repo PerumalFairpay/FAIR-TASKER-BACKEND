@@ -432,7 +432,7 @@ async def review_overtime(
     approved_hrs = (data or {}).get("approved_overtime_hours", 0.0)
     if emp_id:
         NotificationHelper.trigger_user_notification(
-            user_id=emp_id,
+            user_ids=[emp_id],
             title=f"Overtime {review.status}",
             body=(
                 f"Your overtime on {ot_date} was approved ({approved_hrs}h)."
