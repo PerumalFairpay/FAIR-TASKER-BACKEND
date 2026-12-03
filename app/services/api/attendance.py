@@ -983,6 +983,102 @@ class AttendanceService:
             return None, str(e)
 
     @staticmethod
+    @staticmethod
+    async def start_overtime(
+        attendance_id: str,
+        employee_id: str,
+        ot_reason: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one({
+                "_id": ObjectId(attendance_id),
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "Attendance record not found"
+
+            if str(existing.get("employee_id")) != str(employee_id):
+                return None, "You can only start overtime for your own attendance records"
+
+            if not existing.get("clock_out"):
+                return None, "You can only start overtime after clocking out"
+
+            if existing.get("ot_status") == "Approved":
+                return None, "Overtime for this attendance record has already been approved"
+
+            if existing.get("ot_start_time") and not existing.get("ot_end_time"):
+                return None, "Overtime is already in progress"
+
+            update_fields: Dict[str, Any] = {
+                "ot_start_time": utc_now_iso(),
+                "ot_end_time": None,
+                "updated_at": datetime.utcnow(),
+            }
+            if ot_reason and ot_reason.strip():
+                update_fields["ot_reason"] = ot_reason.strip()
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def stop_overtime(
+        attendance_id: str,
+        employee_id: str,
+        ot_reason: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one({
+                "_id": ObjectId(attendance_id),
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "Attendance record not found"
+
+            if str(existing.get("employee_id")) != str(employee_id):
+                return None, "You can only stop overtime for your own attendance records"
+
+            ot_start = existing.get("ot_start_time")
+            if not ot_start or existing.get("ot_end_time"):
+                return None, "No active overtime session found"
+
+            ot_end = utc_now_iso()
+            start_dt = datetime.fromisoformat(str(ot_start).replace("Z", "+00:00"))
+            end_dt = datetime.fromisoformat(str(ot_end).replace("Z", "+00:00"))
+            session_hours = round(max(0.0, (end_dt - start_dt).total_seconds() / 3600.0), 2)
+            new_ot = round(float(existing.get("overtime_hours") or 0.0) + session_hours, 2)
+
+            resolved_reason = (ot_reason.strip() if ot_reason and ot_reason.strip() else existing.get("ot_reason"))
+
+            update_fields: Dict[str, Any] = {
+                "ot_end_time": ot_end,
+                "overtime_hours": new_ot,
+                "requested_overtime_hours": new_ot,
+                "ot_status": "Pending",
+                "ot_rejection_reason": None,
+                "approved_overtime_hours": 0.0,
+                "updated_at": datetime.utcnow(),
+            }
+            if resolved_reason:
+                update_fields["ot_reason"] = resolved_reason
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
     async def submit_overtime_request(
         attendance_id: str,
         employee_id: str,

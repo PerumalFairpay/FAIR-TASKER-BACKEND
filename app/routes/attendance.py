@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Path, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Path, UploadFile
 from typing import Optional
 import pandas as pd
 import io
@@ -10,6 +10,7 @@ from app.models import (
     BreakRequest,
     OvertimeRequestCreate,
     OvertimeReviewUpdate,
+    OvertimeSessionPayload,
 )
 from app.auth import verify_token, get_current_user
 from app.services.api.attendance import AttendanceService
@@ -268,6 +269,73 @@ async def import_attendance(file: UploadFile = File(...)):
         )
     except Exception as e:
         return error_response(message=f"Server Error: {str(e)}", status_code=500)
+
+
+@router.post("/{attendance_id}/overtime/start", dependencies=[Depends(verify_token)])
+async def start_overtime(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    payload: Optional[OvertimeSessionPayload] = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    data, error = await AttendanceService.start_overtime(
+        attendance_id=attendance_id,
+        employee_id=employee_id,
+        ot_reason=payload.ot_reason if payload else None,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            403 if "only start" in lower_err else (
+                400 if any(k in lower_err for k in (
+                    "invalid",
+                    "already",
+                    "after clocking out",
+                    "in progress",
+                )) else 500
+            )
+        )
+        return error_response(message=error, status_code=status_code)
+    return success_response(message="Overtime started successfully", data=data)
+
+
+@router.post("/{attendance_id}/overtime/stop", dependencies=[Depends(verify_token)])
+async def stop_overtime(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    payload: Optional[OvertimeSessionPayload] = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    data, error = await AttendanceService.stop_overtime(
+        attendance_id=attendance_id,
+        employee_id=employee_id,
+        ot_reason=payload.ot_reason if payload else None,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            403 if "only stop" in lower_err else (
+                400 if any(k in lower_err for k in (
+                    "invalid",
+                    "no active",
+                )) else 500
+            )
+        )
+        return error_response(message=error, status_code=status_code)
+
+    emp_name = current_user.get("name") or "Employee"
+    ot_hours = (data or {}).get("requested_overtime_hours") or (data or {}).get("overtime_hours", 0.0)
+    ot_date = (data or {}).get("date", "")
+    NotificationHelper.trigger_role_notification(
+        roles=["admin"],
+        title="Overtime Approval Request",
+        body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
+        notification_type="overtime_request",
+        data={"attendance_id": attendance_id, "status": "Pending"},
+        url="/attendance",
+    )
+
+    return success_response(message="Overtime stopped and submitted for approval", data=data)
 
 
 @router.post("/{attendance_id}/overtime/request", dependencies=[Depends(verify_token)])

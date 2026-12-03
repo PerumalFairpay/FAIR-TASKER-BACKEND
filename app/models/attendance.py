@@ -42,6 +42,8 @@ class AttendanceBase(BaseModel):
     attendance_status: Optional[str] = None
 
     overtime_hours: float = 0.0
+    ot_start_time: Optional[str] = None
+    ot_end_time: Optional[str] = None
     requested_overtime_hours: Optional[float] = None
     ot_status: Optional[str] = None  # Pending | Approved | Rejected
     approved_overtime_hours: float = 0.0
@@ -111,6 +113,10 @@ class BiometricLogItem(BaseModel):
 
 class BiometricSyncRequest(BaseModel):
     data: List[BiometricLogItem]
+
+
+class OvertimeSessionPayload(BaseModel):
+    ot_reason: Optional[str] = Field(None, description="Optional reason or justification for overtime")
 
 
 class OvertimeRequestCreate(BaseModel):
