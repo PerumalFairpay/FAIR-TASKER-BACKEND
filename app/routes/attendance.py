@@ -25,7 +25,7 @@ router = APIRouter(prefix="/attendance", tags=["attendance"])
 async def clock_in(
     attendance: AttendanceCreate, current_user: dict = Depends(get_current_user)
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("id")
     if not employee_id:
         employee_id = current_user.get("id")
 
@@ -46,7 +46,7 @@ async def clock_in(
 async def clock_out(
     attendance: AttendanceUpdate, current_user: dict = Depends(get_current_user)
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("id")
     if not attendance.clock_out:
         return error_response(message="Clock out time required", status_code=400)
 
@@ -68,7 +68,7 @@ async def toggle_break(
     payload: Optional[BreakRequest] = None,
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("id")
     data, action_taken, error = await AttendanceService.toggle_break(payload or BreakRequest(), employee_id)
     if error:
         lower_err = error.lower()
@@ -89,7 +89,7 @@ async def get_my_history(
     month: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("id")
     result, error = await AttendanceService.get_employee_attendance(employee_id, month=month)
     if error:
         return error_response(message=f"Server Error: {error}", status_code=500)
@@ -277,7 +277,12 @@ async def start_overtime(
     payload: Optional[OvertimeSessionPayload] = Body(default=None),
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = [
+        current_user.get("id"),
+        current_user.get("_id"),
+        current_user.get("employee_id"),
+        current_user.get("employee_no_id"),
+    ]
     data, error = await AttendanceService.start_overtime(
         attendance_id=attendance_id,
         employee_id=employee_id,
@@ -305,7 +310,12 @@ async def stop_overtime(
     payload: Optional[OvertimeSessionPayload] = Body(default=None),
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = [
+        current_user.get("id"),
+        current_user.get("_id"),
+        current_user.get("employee_id"),
+        current_user.get("employee_no_id"),
+    ]
     data, error = await AttendanceService.stop_overtime(
         attendance_id=attendance_id,
         employee_id=employee_id,
@@ -344,7 +354,12 @@ async def submit_overtime_request(
     payload: OvertimeRequestCreate = ...,
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = [
+        current_user.get("id"),
+        current_user.get("_id"),
+        current_user.get("employee_id"),
+        current_user.get("employee_no_id"),
+    ]
     data, error = await AttendanceService.submit_overtime_request(
         attendance_id=attendance_id,
         employee_id=employee_id,

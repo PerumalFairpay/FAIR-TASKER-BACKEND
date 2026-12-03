@@ -1000,7 +1000,12 @@ class AttendanceService:
             if not existing:
                 return None, "Attendance record not found"
 
-            if str(existing.get("employee_id")) != str(employee_id):
+            valid_ids = (
+                {str(v) for v in employee_id if v}
+                if isinstance(employee_id, (list, set, tuple))
+                else {str(employee_id)}
+            )
+            if str(existing.get("employee_id")) not in valid_ids:
                 return None, "You can only start overtime for your own attendance records"
 
             if not existing.get("clock_out"):
@@ -1044,7 +1049,12 @@ class AttendanceService:
             if not existing:
                 return None, "Attendance record not found"
 
-            if str(existing.get("employee_id")) != str(employee_id):
+            valid_ids = (
+                {str(v) for v in employee_id if v}
+                if isinstance(employee_id, (list, set, tuple))
+                else {str(employee_id)}
+            )
+            if str(existing.get("employee_id")) not in valid_ids:
                 return None, "You can only stop overtime for your own attendance records"
 
             ot_start = existing.get("ot_start_time")
@@ -1095,7 +1105,12 @@ class AttendanceService:
             if not existing:
                 return None, "Attendance record not found"
 
-            if str(existing.get("employee_id")) != str(employee_id):
+            valid_ids = (
+                {str(v) for v in employee_id if v}
+                if isinstance(employee_id, (list, set, tuple))
+                else {str(employee_id)}
+            )
+            if str(existing.get("employee_id")) not in valid_ids:
                 return None, "You can only submit overtime requests for your own attendance records"
 
             if existing.get("ot_status") == "Approved":
