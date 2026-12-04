@@ -606,7 +606,45 @@ class AttendanceService:
                 emp_data = emp_map.get(str(r_norm.get("employee_id")))
                 if not emp_data:
                     continue
+
                 r_norm["employee_details"] = get_employee_basic_details(emp_data)
+
+                # Get employee's assigned shift
+                shift = None
+                shift_id = emp_data.get("shift_id")
+
+                if shift_id and ObjectId.is_valid(str(shift_id)):
+                    shift = await shifts_collection.find_one({
+                        "_id": ObjectId(str(shift_id)),
+                        "is_deleted": {"$ne": True}
+                    })
+
+                # If no employee shift, check department default shift
+                if not shift and emp_data.get("department"):
+                    dept = await departments_collection.find_one({
+                        "name": emp_data.get("department"),
+                        "is_deleted": {"$ne": True}
+                    })
+
+                    if dept:
+                        default_shift_id = dept.get("default_shift_id")
+
+                        if default_shift_id and ObjectId.is_valid(str(default_shift_id)):
+                            shift = await shifts_collection.find_one({
+                                "_id": ObjectId(str(default_shift_id)),
+                                "is_deleted": {"$ne": True}
+                            })
+
+                r_norm["shift"] = None
+
+                if shift:
+                    r_norm["shift"] = {
+                        "id": str(shift["_id"]),
+                        "name": shift.get("name"),
+                        "start_time": shift.get("start_time"),
+                        "end_time": shift.get("end_time"),
+                    }
+
                 result.append(r_norm)
 
             canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id

@@ -1,5 +1,12 @@
 from typing import Dict, Any, List, Optional, Tuple
-from app.database import users_collection, employees_collection, password_resets_collection, attendance_collection
+from app.database import (
+    users_collection,
+    employees_collection,
+    password_resets_collection,
+    attendance_collection,
+    shifts_collection,
+)
+from bson import ObjectId
 from app.models import UserLogin
 from app.utils import verify_password, get_password_hash
 from app.auth import create_access_token
@@ -67,6 +74,30 @@ class AuthService:
                     user_copy["employee_id"] = str(employee["_id"])
                     user_copy["employee_no_id"] = employee.get("employee_no_id")
                     user_copy.pop("biometric_id", None)
+
+                    # Fetch employee shift details
+                    shift_id = employee.get("shift_id")
+                    user_copy["shift_id"] = str(shift_id) if shift_id else None
+                    user_copy["shift"] = None
+
+                    if shift_id and ObjectId.is_valid(str(shift_id)):
+                        shift = await shifts_collection.find_one({
+                            "_id": ObjectId(str(shift_id)),
+                            "is_deleted": {"$ne": True}
+                        })
+
+                        if shift:
+                            user_copy["shift"] = {
+                                "id": str(shift["_id"]),
+                                "name": shift.get("name"),
+                                "start_time": shift.get("start_time"),
+                                "end_time": shift.get("end_time"),
+                                "late_threshold_minutes": shift.get("late_threshold_minutes"),
+                                "is_night_shift": shift.get("is_night_shift", False),
+                                "department_ids": [
+                                    str(dept_id) for dept_id in shift.get("department_ids", [])
+                                ],
+                            }
 
             valid_ids = [
                 str(v)
