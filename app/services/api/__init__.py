@@ -14,8 +14,6 @@ from app.services.api.department import DepartmentService
 from app.services.api.document_category import DocumentCategoryService
 from app.services.api.expense_category import ExpenseCategoryService
 from app.services.api.expense import ExpenseService
-from app.services.api.payslip_component import PayslipComponentService
-from app.services.api.payslip import PayslipService
 from app.services.api.checklist_template import ChecklistTemplateService
 from app.services.api.leave_type import LeaveTypeService
 from app.services.api.task import TaskService
