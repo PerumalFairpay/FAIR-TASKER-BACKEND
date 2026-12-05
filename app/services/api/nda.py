@@ -58,13 +58,10 @@ class NDAService:
                 return None, None, f"NDA request already exists for email {nda_request.email}"
 
             token = str(uuid.uuid4())
-            expiry_hours = nda_request.expires_in_hours if nda_request.expires_in_hours else 1
-            expires_at = datetime.utcnow() + timedelta(hours=expiry_hours)
 
             nda_data = nda_request.dict()
             nda_data["token"] = token
             nda_data["status"] = "Pending"
-            nda_data["expires_at"] = expires_at
             nda_data["created_at"] = datetime.utcnow()
             nda_data["documents"] = []
             nda_data["signature"] = None
@@ -91,12 +88,9 @@ class NDAService:
                 return None, None, "NDA request not found"
 
             new_token = str(uuid.uuid4())
-            expiry_hours = request_in.expires_in_hours if request_in.expires_in_hours else 1
-            expires_at = datetime.utcnow() + timedelta(hours=expiry_hours)
 
             update_data = {k: v for k, v in request_in.dict().items() if v is not None and k != "expires_in_hours"}
             update_data["token"] = new_token
-            update_data["expires_at"] = expires_at
             update_data["status"] = "Pending"
             update_data["updated_at"] = datetime.utcnow()
             update_data["documents"] = []

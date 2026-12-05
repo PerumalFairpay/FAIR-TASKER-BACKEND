@@ -306,18 +306,6 @@ async def verify_nda_access(token: str, request_body: dict):
         if nda_request.get("status") == "Rejected":
             raise HTTPException(status_code=403, detail="NDA request has been rejected. Please contact HR.")
 
-        # Check if expired
-        expires_at = nda_request.get("expires_at")
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
-        
-        if expires_at and expires_at.tzinfo is not None:
-            expires_at = expires_at.replace(tzinfo=None)
-        
-        if expires_at and datetime.utcnow() > expires_at:
-            await NDAService.update_by_token(token, {"status": "Expired"})
-            raise HTTPException(status_code=410, detail="NDA link has expired")
-
         # Verify Email
         stored_email = nda_request.get("email")
         if not stored_email or stored_email.lower().strip() != email.lower().strip():
@@ -367,18 +355,6 @@ async def view_nda_form(token: str):
         # Check if rejected
         if nda_request.get("status") == "Rejected":
             raise HTTPException(status_code=403, detail="NDA request has been rejected")
-
-        # Check if expired
-        expires_at = nda_request.get("expires_at")
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
-        
-        if expires_at and expires_at.tzinfo is not None:
-            expires_at = expires_at.replace(tzinfo=None)
-        
-        if expires_at and datetime.utcnow() > expires_at:
-            await NDAService.update_by_token(token, {"status": "Expired"})
-            raise HTTPException(status_code=410, detail="NDA link has expired")
         
         safe_data = {
             "first_name": nda_request.get("first_name"),
@@ -432,17 +408,6 @@ async def submit_nda_details_and_documents(
         nda_request, err = await NDAService.get_by_token(token)
         if err or not nda_request:
             return error_response(message="NDA request not found", status_code=404)
-
-        # Check if expired
-        expires_at = nda_request.get("expires_at")
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
-        
-        if expires_at and expires_at.tzinfo is not None:
-            expires_at = expires_at.replace(tzinfo=None)
-        
-        if expires_at and datetime.utcnow() > expires_at:
-            return error_response(message="NDA link has expired", status_code=410)
 
         update_dict = {}
         for key, val in {
@@ -531,16 +496,6 @@ async def sign_nda(token: str, request_body: NDASignatureRequest, request: Reque
         nda_request, err = await NDAService.get_by_token(token)
         if err or not nda_request:
             return error_response(message="NDA request not found", status_code=404)
-        
-        expires_at = nda_request.get("expires_at")
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
-        
-        if expires_at and expires_at.tzinfo is not None:
-            expires_at = expires_at.replace(tzinfo=None)
-        
-        if expires_at and datetime.utcnow() > expires_at:
-            return error_response(message="NDA link has expired", status_code=410)
         
         ip_address = request_body.ip_address
         if not ip_address and request.client:
