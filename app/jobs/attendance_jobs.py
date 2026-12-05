@@ -40,7 +40,7 @@ async def generate_attendance_for_date(target_date: str = None, preplanned_only:
         
         logger.info(f"Generating attendance for {target_date} (Preplanned: {preplanned_only}, Shift: {shift_type_filter})")
         
-        employees = await employees_collection.find().to_list(length=None)
+        employees = await employees_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
         shifts = await shifts_collection.find().to_list(length=None)
         shift_map = {str(s["_id"]): s for s in shifts}
         

@@ -5,6 +5,9 @@ from bson import ObjectId
 from pymongo import UpdateOne
 import pandas as pd
 import io
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 import traceback
 import uuid
 from app.database import (
@@ -23,6 +26,8 @@ from app.models import (
     AttendanceAdminEdit,
     BiometricLogItem,
     BreakRequest,
+    OvertimeRequestCreate,
+    OvertimeReviewUpdate,
 )
 from app.utils import (
     normalize,
@@ -426,8 +431,16 @@ class AttendanceService:
                             except Exception:
                                 shift_duration = 9.00
 
-                    overtime = max(0.0, total_work_hours - shift_duration)
-                    update_data["overtime_hours"] = round(overtime, 2)
+                    overtime = round(max(0.0, total_work_hours - shift_duration), 2)
+                    update_data["overtime_hours"] = overtime
+                    if overtime > 0:
+                        if existing.get("ot_status") not in ("Approved", "Rejected"):
+                            update_data["ot_status"] = "Pending"
+                            update_data["approved_overtime_hours"] = 0.0
+                    else:
+                        update_data["ot_status"] = None
+                        update_data["requested_overtime_hours"] = None
+                        update_data["approved_overtime_hours"] = 0.0
                 except Exception as e:
                     traceback.print_exc()
 
@@ -594,7 +607,47 @@ class AttendanceService:
             for r in records:
                 r_norm = normalize(r)
                 emp_data = emp_map.get(str(r_norm.get("employee_id")))
-                r_norm["employee_details"] = get_employee_basic_details(emp_data) if emp_data else None
+                if not emp_data:
+                    continue
+
+                r_norm["employee_details"] = get_employee_basic_details(emp_data)
+
+                # Get employee's assigned shift
+                shift = None
+                shift_id = emp_data.get("shift_id")
+
+                if shift_id and ObjectId.is_valid(str(shift_id)):
+                    shift = await shifts_collection.find_one({
+                        "_id": ObjectId(str(shift_id)),
+                        "is_deleted": {"$ne": True}
+                    })
+
+                # If no employee shift, check department default shift
+                if not shift and emp_data.get("department"):
+                    dept = await departments_collection.find_one({
+                        "name": emp_data.get("department"),
+                        "is_deleted": {"$ne": True}
+                    })
+
+                    if dept:
+                        default_shift_id = dept.get("default_shift_id")
+
+                        if default_shift_id and ObjectId.is_valid(str(default_shift_id)):
+                            shift = await shifts_collection.find_one({
+                                "_id": ObjectId(str(default_shift_id)),
+                                "is_deleted": {"$ne": True}
+                            })
+
+                r_norm["shift"] = None
+
+                if shift:
+                    r_norm["shift"] = {
+                        "id": str(shift["_id"]),
+                        "name": shift.get("name"),
+                        "start_time": shift.get("start_time"),
+                        "end_time": shift.get("end_time"),
+                    }
+
                 result.append(r_norm)
 
             canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id
@@ -673,7 +726,15 @@ class AttendanceService:
                                     shift_dur = (s2 - s1).total_seconds() / 3600
                                 except Exception:
                                     pass
-                        update_fields["overtime_hours"] = max(0.0, round(duration_h - shift_dur, 2))
+                        overtime_val = max(0.0, round(duration_h - shift_dur, 2))
+                        update_fields["overtime_hours"] = overtime_val
+                        if overtime_val > 0:
+                            if existing.get("ot_status") not in ("Approved", "Rejected"):
+                                update_fields["ot_status"] = "Pending"
+                                update_fields["approved_overtime_hours"] = 0.0
+                        else:
+                            update_fields["ot_status"] = None
+                            update_fields["approved_overtime_hours"] = 0.0
                 except Exception:
                     pass
 
@@ -960,6 +1021,397 @@ class AttendanceService:
                 }, None
 
             return {"success": True, "count": 0}, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def start_overtime(
+        employee_id: Any,
+        ot_reason: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            valid_ids = (
+                [str(v) for v in employee_id if v]
+                if isinstance(employee_id, (list, set, tuple))
+                else [str(employee_id)]
+            )
+            tz_name = await get_company_timezone_name()
+            from zoneinfo import ZoneInfo
+            today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+
+            existing = await attendance_collection.find_one({
+                "employee_id": {"$in": valid_ids},
+                "date": today_str,
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "No attendance record found for today"
+
+            if not existing.get("clock_out"):
+                return None, "You can only start overtime after clocking out"
+
+            if existing.get("ot_status") == "Approved":
+                return None, "Overtime for this attendance record has already been approved"
+
+            if existing.get("ot_start_time") and not existing.get("ot_end_time"):
+                return None, "Overtime is already in progress"
+
+            update_fields: Dict[str, Any] = {
+                "ot_start_time": utc_now_iso(),
+                "ot_end_time": None,
+                "updated_at": datetime.utcnow(),
+            }
+            if ot_reason and ot_reason.strip():
+                update_fields["ot_reason"] = ot_reason.strip()
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def stop_overtime(
+        employee_id: Any,
+        ot_reason: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            valid_ids = (
+                [str(v) for v in employee_id if v]
+                if isinstance(employee_id, (list, set, tuple))
+                else [str(employee_id)]
+            )
+            tz_name = await get_company_timezone_name()
+            from zoneinfo import ZoneInfo
+            today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+
+            existing = await attendance_collection.find_one({
+                "employee_id": {"$in": valid_ids},
+                "date": today_str,
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "No attendance record found for today"
+
+            ot_start = existing.get("ot_start_time")
+            if not ot_start or existing.get("ot_end_time"):
+                return None, "No active overtime session found"
+
+            ot_end = utc_now_iso()
+            start_dt = datetime.fromisoformat(str(ot_start).replace("Z", "+00:00"))
+            end_dt = datetime.fromisoformat(str(ot_end).replace("Z", "+00:00"))
+            session_hours = round(max(0.0, (end_dt - start_dt).total_seconds() / 3600.0), 2)
+            new_ot = round(float(existing.get("overtime_hours") or 0.0) + session_hours, 2)
+
+            resolved_reason = (ot_reason.strip() if ot_reason and ot_reason.strip() else existing.get("ot_reason"))
+
+            update_fields: Dict[str, Any] = {
+                "ot_end_time": ot_end,
+                "overtime_hours": new_ot,
+                "requested_overtime_hours": new_ot,
+                "ot_status": "Pending",
+                "ot_rejection_reason": None,
+                "approved_overtime_hours": 0.0,
+                "updated_at": datetime.utcnow(),
+            }
+            if resolved_reason:
+                update_fields["ot_reason"] = resolved_reason
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def submit_overtime_request(
+        attendance_id: str,
+        employee_id: str,
+        payload: OvertimeRequestCreate,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one({
+                "_id": ObjectId(attendance_id),
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "Attendance record not found"
+
+            valid_ids = (
+                {str(v) for v in employee_id if v}
+                if isinstance(employee_id, (list, set, tuple))
+                else {str(employee_id)}
+            )
+            if str(existing.get("employee_id")) not in valid_ids:
+                return None, "You can only submit overtime requests for your own attendance records"
+
+            if existing.get("ot_status") == "Approved":
+                return None, "Overtime for this attendance record has already been approved"
+
+            if not existing.get("clock_out"):
+                return None, "You can only request overtime after clocking out"
+
+            calculated_ot = round(float(existing.get("overtime_hours") or 0.0), 2)
+            if calculated_ot <= 0:
+                return None, "No overtime hours recorded for this attendance record"
+
+            if payload.overtime_hours is not None:
+                requested_ot = round(float(payload.overtime_hours), 2)
+                if requested_ot <= 0:
+                    return None, "Requested overtime hours must be greater than 0"
+                if requested_ot > calculated_ot:
+                    return None, f"Requested overtime hours ({requested_ot}) cannot exceed calculated overtime hours ({calculated_ot})"
+            else:
+                requested_ot = calculated_ot
+
+            update_fields: Dict[str, Any] = {
+                "ot_reason": payload.ot_reason.strip(),
+                "requested_overtime_hours": requested_ot,
+                "ot_status": "Pending",
+                "ot_rejection_reason": None,
+                "approved_overtime_hours": 0.0,
+                "updated_at": datetime.utcnow(),
+            }
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def review_overtime(
+        attendance_id: str,
+        review: OvertimeReviewUpdate,
+        reviewed_by: str,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one({
+                "_id": ObjectId(attendance_id),
+                "is_deleted": {"$ne": True},
+            })
+            if not existing:
+                return None, "Attendance record not found"
+
+            calc_ot = float(existing.get("overtime_hours") or 0.0)
+            if calc_ot <= 0 and not existing.get("ot_status"):
+                return None, "No overtime recorded on this attendance record"
+
+            now_iso = utc_now_iso()
+            update_fields: Dict[str, Any] = {
+                "ot_status": review.status,
+                "ot_reviewed_by": reviewed_by,
+                "ot_reviewed_at": now_iso,
+                "updated_at": datetime.utcnow(),
+            }
+
+            if review.status == "Approved":
+                default_ot = (
+                    float(existing["requested_overtime_hours"])
+                    if existing.get("requested_overtime_hours") is not None
+                    else calc_ot
+                )
+                approved_hrs = (
+                    float(review.approved_overtime_hours)
+                    if review.approved_overtime_hours is not None
+                    else default_ot
+                )
+                update_fields["approved_overtime_hours"] = round(max(0.0, approved_hrs), 2)
+                update_fields["ot_rejection_reason"] = None
+            else:
+                update_fields["approved_overtime_hours"] = 0.0
+                update_fields["ot_rejection_reason"] = review.rejection_reason
+
+            await attendance_collection.update_one({"_id": existing["_id"]}, {"$set": update_fields})
+            updated = await attendance_collection.find_one({"_id": existing["_id"]})
+            res = normalize(updated)
+
+            emp_id = res.get("employee_id")
+            if emp_id:
+                emp = await employees_collection.find_one({
+                    "$or": [
+                        {"_id": ObjectId(emp_id)} if ObjectId.is_valid(emp_id) else {"_id": None},
+                        {"employee_id": emp_id},
+                        {"id": emp_id},
+                    ]
+                })
+                if emp:
+                    res["employee_details"] = get_employee_basic_details(emp)
+
+            return res, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def export_attendance_excel(
+        month: Optional[str] = None,
+        employee_id: Optional[str] = None,
+        status: Optional[str] = None,
+        department: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> Tuple[Optional[io.BytesIO], Optional[str]]:
+        """
+        Exports attendance records as a styled Excel workbook (.xlsx),
+        matching the FleetGlide check-in/out export sheet style.
+        """
+        try:
+            result, error = await AttendanceService.list(
+                month=month,
+                employee_id=employee_id,
+                status=status,
+                department=department,
+            )
+            if error:
+                return None, error
+
+            records: List[Dict[str, Any]] = (result or {}).get("data", [])
+
+            if search:
+                q = search.strip().lower()
+                records = [
+                    r for r in records
+                    if q in str((r.get("employee_details") or {}).get("name", "")).lower()
+                    or q in str((r.get("employee_details") or {}).get("employee_no_id", "")).lower()
+                ]
+
+            def _fmt_time(val: Any) -> str:
+                if not val:
+                    return "-"
+                if isinstance(val, datetime):
+                    return val.strftime("%I:%M %p")
+                try:
+                    dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+                    return dt.strftime("%I:%M %p")
+                except Exception:
+                    return str(val)
+
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "Attendance Records"
+            ws.views.sheetView[0].showGridLines = True
+
+            # Styles definition (matching FleetGlide export sheets)
+            title_font = Font(name="Calibri", size=14, bold=True, color="1E293B")
+            meta_font = Font(name="Calibri", size=10, italic=True, color="64748B")
+            header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+
+            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+            zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+            cell_font = Font(name="Calibri", size=10, color="0F172A")
+
+            thin_border = Border(
+                left=Side(style="thin", color="E2E8F0"),
+                right=Side(style="thin", color="E2E8F0"),
+                top=Side(style="thin", color="E2E8F0"),
+                bottom=Side(style="thin", color="E2E8F0"),
+            )
+
+            align_center = Alignment(horizontal="center", vertical="center")
+            align_left = Alignment(horizontal="left", vertical="center")
+
+            headers = [
+                "Date",
+                "Employee Name",
+                "Employee ID",
+                "Clock-In Time",
+                "Clock-Out Time",
+                "Total Work Hours",
+                "Break (mins)",
+                "Overtime Hours",
+                "Overtime Status",
+                "Status",
+                "Device Type",
+            ]
+
+            # Title & Metadata rows
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+            title_cell = ws.cell(row=1, column=1, value="Attendance Records Report")
+            title_cell.font = title_font
+            title_cell.alignment = align_left
+            ws.row_dimensions[1].height = 24
+
+            period_label = month or datetime.utcnow().strftime("%Y-%m")
+            meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Total Records: {len(records)}"
+            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(headers))
+            meta_cell = ws.cell(row=2, column=1, value=meta_text)
+            meta_cell.font = meta_font
+            meta_cell.alignment = align_left
+            ws.row_dimensions[2].height = 18
+
+            # Header row
+            header_row_idx = 4
+            ws.row_dimensions[header_row_idx].height = 24
+            for col_idx, h in enumerate(headers, start=1):
+                cell = ws.cell(row=header_row_idx, column=col_idx, value=h)
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = align_center
+                cell.border = thin_border
+
+            # Data rows
+            for idx, item in enumerate(records):
+                row_idx = header_row_idx + 1 + idx
+                ws.row_dimensions[row_idx].height = 20
+                fill = white_fill if idx % 2 == 0 else zebra_fill
+
+                emp = item.get("employee_details") or {}
+                breaks = item.get("breaks") or []
+                total_break_mins = item.get("total_break_minutes")
+                if total_break_mins is None and isinstance(breaks, list):
+                    total_break_mins = sum(b.get("duration_minutes", 0) or 0 for b in breaks)
+
+                work_hours = item.get("total_work_hours")
+                ot_hours = item.get("overtime_hours")
+
+                row_values = [
+                    item.get("date") or "-",
+                    emp.get("name") or "Employee",
+                    emp.get("employee_no_id") or "-",
+                    _fmt_time(item.get("clock_in")),
+                    _fmt_time(item.get("clock_out")),
+                    f"{work_hours} hrs" if work_hours is not None else "-",
+                    total_break_mins if total_break_mins else 0,
+                    f"{ot_hours} hrs" if ot_hours else "-",
+                    item.get("overtime_status") or "-",
+                    item.get("status") or "-",
+                    item.get("device_type") or "Web",
+                ]
+
+                for col_idx, val in enumerate(row_values, start=1):
+                    cell = ws.cell(row=row_idx, column=col_idx, value=val)
+                    cell.font = cell_font
+                    cell.fill = fill
+                    cell.border = thin_border
+                    cell.alignment = align_left if col_idx == 2 else align_center
+
+            # Auto-adjust column widths
+            for col_idx in range(1, len(headers) + 1):
+                col_letter = get_column_letter(col_idx)
+                max_len = len(headers[col_idx - 1])
+                for r_idx in range(header_row_idx + 1, header_row_idx + 1 + len(records)):
+                    val = ws.cell(row=r_idx, column=col_idx).value
+                    if val is not None:
+                        max_len = max(max_len, len(str(val)))
+                ws.column_dimensions[col_letter].width = min(max_len + 4, 36)
+
+            ws.freeze_panes = f"A{header_row_idx + 1}"
+
+            output = io.BytesIO()
+            wb.save(output)
+            output.seek(0)
+            return output, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)

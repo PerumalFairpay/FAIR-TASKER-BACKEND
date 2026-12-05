@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Path, Query, UploadFile
+from fastapi.responses import StreamingResponse
 from typing import Optional
 import pandas as pd
 import io
@@ -8,10 +9,14 @@ from app.models import (
     AttendanceUpdate,
     BiometricSyncRequest,
     BreakRequest,
+    OvertimeRequestCreate,
+    OvertimeReviewUpdate,
+    OvertimeSessionPayload,
 )
 from app.auth import verify_token, get_current_user
 from app.services.api.attendance import AttendanceService
 from app.services.api.employee import EmployeeService
+from app.services.notification_helper import NotificationHelper
 from app.helper.response_helper import success_response, error_response
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
@@ -21,9 +26,7 @@ router = APIRouter(prefix="/attendance", tags=["attendance"])
 async def clock_in(
     attendance: AttendanceCreate, current_user: dict = Depends(get_current_user)
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
-    if not employee_id:
-        employee_id = current_user.get("id")
+    employee_id = current_user.get("employee_id") or current_user.get("id")
 
     data, metrics, error = await AttendanceService.clock_in(attendance, employee_id)
     if error:
@@ -42,7 +45,7 @@ async def clock_in(
 async def clock_out(
     attendance: AttendanceUpdate, current_user: dict = Depends(get_current_user)
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("employee_id") or current_user.get("id")
     if not attendance.clock_out:
         return error_response(message="Clock out time required", status_code=400)
 
@@ -64,7 +67,7 @@ async def toggle_break(
     payload: Optional[BreakRequest] = None,
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("employee_id") or current_user.get("id")
     data, action_taken, error = await AttendanceService.toggle_break(payload or BreakRequest(), employee_id)
     if error:
         lower_err = error.lower()
@@ -85,7 +88,7 @@ async def get_my_history(
     month: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
-    employee_id = current_user.get("employee_no_id") or current_user.get("id")
+    employee_id = current_user.get("employee_id") or current_user.get("id")
     result, error = await AttendanceService.get_employee_attendance(employee_id, month=month)
     if error:
         return error_response(message=f"Server Error: {error}", status_code=500)
@@ -117,6 +120,77 @@ async def get_all_attendance(
         message="Attendance records fetched",
         data=(result or {}).get("data", []),
         meta=(result or {}).get("metrics")
+    )
+
+
+@router.get(
+    "/export/excel",
+    dependencies=[Depends(verify_token)],
+    summary="Export attendance records as styled Excel spreadsheet",
+    description=(
+        "Generates and downloads a styled `.xlsx` attendance report for the selected month "
+        "and optional filters (employee, status, department, or search term)."
+    ),
+    responses={
+        200: {
+            "description": "Styled Excel workbook (.xlsx) containing attendance records",
+            "content": {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+        },
+        500: {"description": "Failed to generate Excel export"},
+    },
+)
+@router.get(
+    "/export",
+    dependencies=[Depends(verify_token)],
+    include_in_schema=False,
+)
+async def export_attendance_excel(
+    month: Optional[str] = Query(
+        None,
+        description="Target month in `YYYY-MM` format (defaults to current month).",
+        example="2026-12",
+    ),
+    employee_id: Optional[str] = Query(
+        None,
+        description="Filter by specific employee ID.",
+    ),
+    status: Optional[str] = Query(
+        None,
+        description="Filter by attendance status (e.g., `Present`, `Late`, `Absent`, `Half-Day`, `On Leave`).",
+    ),
+    department: Optional[str] = Query(
+        None,
+        description="Filter by department ID or name.",
+    ),
+    search: Optional[str] = Query(
+        None,
+        description="Case-insensitive search by employee name or employee number (`employee_no_id`).",
+    ),
+):
+    output_stream, error = await AttendanceService.export_attendance_excel(
+        month=month,
+        employee_id=employee_id,
+        status=status,
+        department=department,
+        search=search,
+    )
+    if error or not output_stream:
+        return error_response(message=f"Export Error: {error or 'Failed to generate Excel'}", status_code=500)
+
+    period_label = month or datetime.utcnow().strftime("%Y-%m")
+    filename = f"Attendance_Records_{period_label}.xlsx"
+
+    return StreamingResponse(
+        output_stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
     )
 
 
@@ -239,6 +313,8 @@ async def import_attendance(file: UploadFile = File(...)):
                     "status": status,
                     "total_work_hours": total_work_hours,
                     "overtime_hours": overtime_hours,
+                    "ot_status": "Pending" if overtime_hours > 0 else None,
+                    "approved_overtime_hours": 0.0,
                     "notes": str(row.get("Remarks", "")) if not pd.isna(row.get("Remarks")) else None,
                     "device_type": "Biometric",
                     "location": "At Office",
@@ -263,3 +339,175 @@ async def import_attendance(file: UploadFile = File(...)):
         )
     except Exception as e:
         return error_response(message=f"Server Error: {str(e)}", status_code=500)
+
+
+@router.post("/overtime/start", dependencies=[Depends(verify_token)])
+async def start_overtime(
+    payload: Optional[OvertimeSessionPayload] = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    employee_id = [
+        current_user.get("id"),
+        current_user.get("_id"),
+        current_user.get("employee_id"),
+        current_user.get("employee_no_id"),
+    ]
+    data, error = await AttendanceService.start_overtime(
+        employee_id=employee_id,
+        ot_reason=payload.ot_reason if payload else None,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            403 if "only start" in lower_err else (
+                400 if any(k in lower_err for k in (
+                    "invalid",
+                    "already",
+                    "after clocking out",
+                    "in progress",
+                )) else 500
+            )
+        )
+        return error_response(message=error, status_code=status_code)
+    return success_response(message="Overtime started successfully", data=data)
+
+
+@router.post("/overtime/stop", dependencies=[Depends(verify_token)])
+async def stop_overtime(
+    payload: Optional[OvertimeSessionPayload] = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    employee_id = [
+        current_user.get("id"),
+        current_user.get("_id"),
+        current_user.get("employee_id"),
+        current_user.get("employee_no_id"),
+    ]
+    data, error = await AttendanceService.stop_overtime(
+        employee_id=employee_id,
+        ot_reason=payload.ot_reason if payload else None,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            403 if "only stop" in lower_err else (
+                400 if any(k in lower_err for k in (
+                    "invalid",
+                    "no active",
+                )) else 500
+            )
+        )
+        return error_response(message=error, status_code=status_code)
+
+    emp_name = current_user.get("name") or "Employee"
+    ot_hours = (data or {}).get("requested_overtime_hours") or (data or {}).get("overtime_hours", 0.0)
+    ot_date = (data or {}).get("date", "")
+    NotificationHelper.trigger_role_notification(
+        roles=["admin"],
+        title="Overtime Approval Request",
+        body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
+        notification_type="overtime_request",
+        data={"attendance_id": (data or {}).get("id"), "status": "Pending"},
+        url="/attendance",
+    )
+
+    return success_response(message="Overtime stopped and submitted for approval", data=data)
+
+
+@router.post("/{attendance_id}/overtime/request", dependencies=[Depends(verify_token)])
+async def submit_overtime_request(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    payload: OvertimeRequestCreate = ...,
+    current_user: dict = Depends(get_current_user),
+):
+    employee_id = [
+        current_user.get("id"),
+        current_user.get("_id"),
+        current_user.get("employee_id"),
+        current_user.get("employee_no_id"),
+    ]
+    data, error = await AttendanceService.submit_overtime_request(
+        attendance_id=attendance_id,
+        employee_id=employee_id,
+        payload=payload,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            403 if "only submit" in lower_err else (
+                400 if any(k in lower_err for k in (
+                    "invalid",
+                    "already",
+                    "greater than",
+                    "after clocking out",
+                    "no overtime",
+                    "cannot exceed",
+                )) else 500
+            )
+        )
+        return error_response(message=error, status_code=status_code)
+
+    emp_name = current_user.get("name") or "Employee"
+    ot_hours = (data or {}).get("requested_overtime_hours") or (data or {}).get("overtime_hours", 0.0)
+    ot_date = (data or {}).get("date", "")
+    NotificationHelper.trigger_role_notification(
+        roles=["admin"],
+        title="Overtime Approval Request",
+        body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
+        notification_type="overtime_request",
+        data={"attendance_id": (data or {}).get("id"), "status": "Pending"},
+        url="/attendance",
+    )
+
+    return success_response(message="Overtime request submitted successfully", data=data)
+
+
+@router.patch("/{attendance_id}/overtime/review", dependencies=[Depends(verify_token)])
+async def review_overtime(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    review: OvertimeReviewUpdate = ...,
+    current_user: dict = Depends(get_current_user),
+):
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    user_perms = current_user.get("permissions", [])
+
+    is_admin_or_hr = user_role in ["admin", "super_admin", "hr"]
+    has_perm = "attendance:access" in user_perms or "attendance:edit" in user_perms
+    if not is_admin_or_hr and not has_perm:
+        return error_response(
+            message="Only administrators or authorized managers can approve or reject overtime.",
+            status_code=403,
+        )
+
+    reviewer_name = current_user.get("name") or current_user.get("email") or str(current_user.get("_id"))
+    data, error = await AttendanceService.review_overtime(
+        attendance_id=attendance_id,
+        review=review,
+        reviewed_by=reviewer_name,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            400 if "invalid" in lower_err or "no overtime" in lower_err else 500
+        )
+        return error_response(message=error, status_code=status_code)
+
+    emp_id = (data or {}).get("employee_id")
+    ot_date = (data or {}).get("date", "")
+    approved_hrs = (data or {}).get("approved_overtime_hours", 0.0)
+    if emp_id:
+        NotificationHelper.trigger_user_notification(
+            user_ids=[emp_id],
+            title=f"Overtime {review.status}",
+            body=(
+                f"Your overtime on {ot_date} was approved ({approved_hrs}h)."
+                if review.status == "Approved"
+                else f"Your overtime on {ot_date} was rejected."
+            ),
+            notification_type="overtime_review",
+            data={"attendance_id": attendance_id, "status": review.status},
+            url="/attendance",
+        )
+
+    return success_response(message=f"Overtime {review.status.lower()} successfully", data=data)
