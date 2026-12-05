@@ -76,6 +76,7 @@ async def create_task(
                 "assigned_by": assigner_id,
             },
             url="/task/board",
+            exclude_user_id=assigner_id,
         )
 
     return success_response(message="Task created successfully", data=data, status_code=201)
@@ -196,6 +197,7 @@ async def update_task(
                     "assigned_by": assigner_id,
                 },
                 url="/task/board",
+                exclude_user_id=assigner_id,
             )
 
     return success_response(message="Task updated successfully", data=data)
