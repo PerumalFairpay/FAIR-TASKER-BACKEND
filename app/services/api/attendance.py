@@ -5,6 +5,9 @@ from bson import ObjectId
 from pymongo import UpdateOne
 import pandas as pd
 import io
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 import traceback
 import uuid
 from app.database import (
@@ -1246,6 +1249,169 @@ class AttendanceService:
                     res["employee_details"] = get_employee_basic_details(emp)
 
             return res, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def export_attendance_excel(
+        month: Optional[str] = None,
+        employee_id: Optional[str] = None,
+        status: Optional[str] = None,
+        department: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> Tuple[Optional[io.BytesIO], Optional[str]]:
+        """
+        Exports attendance records as a styled Excel workbook (.xlsx),
+        matching the FleetGlide check-in/out export sheet style.
+        """
+        try:
+            result, error = await AttendanceService.list(
+                month=month,
+                employee_id=employee_id,
+                status=status,
+                department=department,
+            )
+            if error:
+                return None, error
+
+            records: List[Dict[str, Any]] = (result or {}).get("data", [])
+
+            if search:
+                q = search.strip().lower()
+                records = [
+                    r for r in records
+                    if q in str((r.get("employee_details") or {}).get("name", "")).lower()
+                    or q in str((r.get("employee_details") or {}).get("employee_no_id", "")).lower()
+                ]
+
+            def _fmt_time(val: Any) -> str:
+                if not val:
+                    return "-"
+                if isinstance(val, datetime):
+                    return val.strftime("%I:%M %p")
+                try:
+                    dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+                    return dt.strftime("%I:%M %p")
+                except Exception:
+                    return str(val)
+
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "Attendance Records"
+            ws.views.sheetView[0].showGridLines = True
+
+            # Styles definition (matching FleetGlide export sheets)
+            title_font = Font(name="Calibri", size=14, bold=True, color="1E293B")
+            meta_font = Font(name="Calibri", size=10, italic=True, color="64748B")
+            header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+
+            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+            zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+            cell_font = Font(name="Calibri", size=10, color="0F172A")
+
+            thin_border = Border(
+                left=Side(style="thin", color="E2E8F0"),
+                right=Side(style="thin", color="E2E8F0"),
+                top=Side(style="thin", color="E2E8F0"),
+                bottom=Side(style="thin", color="E2E8F0"),
+            )
+
+            align_center = Alignment(horizontal="center", vertical="center")
+            align_left = Alignment(horizontal="left", vertical="center")
+
+            headers = [
+                "Date",
+                "Employee Name",
+                "Employee ID",
+                "Clock-In Time",
+                "Clock-Out Time",
+                "Total Work Hours",
+                "Break (mins)",
+                "Overtime Hours",
+                "Overtime Status",
+                "Status",
+                "Device Type",
+            ]
+
+            # Title & Metadata rows
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+            title_cell = ws.cell(row=1, column=1, value="Attendance Records Report")
+            title_cell.font = title_font
+            title_cell.alignment = align_left
+            ws.row_dimensions[1].height = 24
+
+            period_label = month or datetime.utcnow().strftime("%Y-%m")
+            meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Total Records: {len(records)}"
+            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(headers))
+            meta_cell = ws.cell(row=2, column=1, value=meta_text)
+            meta_cell.font = meta_font
+            meta_cell.alignment = align_left
+            ws.row_dimensions[2].height = 18
+
+            # Header row
+            header_row_idx = 4
+            ws.row_dimensions[header_row_idx].height = 24
+            for col_idx, h in enumerate(headers, start=1):
+                cell = ws.cell(row=header_row_idx, column=col_idx, value=h)
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = align_center
+                cell.border = thin_border
+
+            # Data rows
+            for idx, item in enumerate(records):
+                row_idx = header_row_idx + 1 + idx
+                ws.row_dimensions[row_idx].height = 20
+                fill = white_fill if idx % 2 == 0 else zebra_fill
+
+                emp = item.get("employee_details") or {}
+                breaks = item.get("breaks") or []
+                total_break_mins = item.get("total_break_minutes")
+                if total_break_mins is None and isinstance(breaks, list):
+                    total_break_mins = sum(b.get("duration_minutes", 0) or 0 for b in breaks)
+
+                work_hours = item.get("total_work_hours")
+                ot_hours = item.get("overtime_hours")
+
+                row_values = [
+                    item.get("date") or "-",
+                    emp.get("name") or "Employee",
+                    emp.get("employee_no_id") or "-",
+                    _fmt_time(item.get("clock_in")),
+                    _fmt_time(item.get("clock_out")),
+                    f"{work_hours} hrs" if work_hours is not None else "-",
+                    total_break_mins if total_break_mins else 0,
+                    f"{ot_hours} hrs" if ot_hours else "-",
+                    item.get("overtime_status") or "-",
+                    item.get("status") or "-",
+                    item.get("device_type") or "Web",
+                ]
+
+                for col_idx, val in enumerate(row_values, start=1):
+                    cell = ws.cell(row=row_idx, column=col_idx, value=val)
+                    cell.font = cell_font
+                    cell.fill = fill
+                    cell.border = thin_border
+                    cell.alignment = align_left if col_idx == 2 else align_center
+
+            # Auto-adjust column widths
+            for col_idx in range(1, len(headers) + 1):
+                col_letter = get_column_letter(col_idx)
+                max_len = len(headers[col_idx - 1])
+                for r_idx in range(header_row_idx + 1, header_row_idx + 1 + len(records)):
+                    val = ws.cell(row=r_idx, column=col_idx).value
+                    if val is not None:
+                        max_len = max(max_len, len(str(val)))
+                ws.column_dimensions[col_letter].width = min(max_len + 4, 36)
+
+            ws.freeze_panes = f"A{header_row_idx + 1}"
+
+            output = io.BytesIO()
+            wb.save(output)
+            output.seek(0)
+            return output, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)

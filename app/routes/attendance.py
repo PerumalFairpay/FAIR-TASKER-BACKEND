@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Body, Depends, File, Path, UploadFile
+from fastapi.responses import StreamingResponse
 from typing import Optional
 import pandas as pd
 import io
@@ -119,6 +120,46 @@ async def get_all_attendance(
         message="Attendance records fetched",
         data=(result or {}).get("data", []),
         meta=(result or {}).get("metrics")
+    )
+
+
+@router.get(
+    "/export/excel",
+    dependencies=[Depends(verify_token)],
+    summary="Export attendance records as styled Excel spreadsheet",
+)
+@router.get(
+    "/export",
+    dependencies=[Depends(verify_token)],
+    include_in_schema=False,
+)
+async def export_attendance_excel(
+    month: Optional[str] = None,
+    employee_id: Optional[str] = None,
+    status: Optional[str] = None,
+    department: Optional[str] = None,
+    search: Optional[str] = None,
+):
+    output_stream, error = await AttendanceService.export_attendance_excel(
+        month=month,
+        employee_id=employee_id,
+        status=status,
+        department=department,
+        search=search,
+    )
+    if error or not output_stream:
+        return error_response(message=f"Export Error: {error or 'Failed to generate Excel'}", status_code=500)
+
+    period_label = month or datetime.utcnow().strftime("%Y-%m")
+    filename = f"Attendance_Records_{period_label}.xlsx"
+
+    return StreamingResponse(
+        output_stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
     )
 
 
