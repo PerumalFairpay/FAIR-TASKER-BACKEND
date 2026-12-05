@@ -3,7 +3,7 @@ from jose import jwt, JWTError
 from fastapi import HTTPException, Cookie, Depends, Request
 from app.core.config import JWT_SECRET, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
 from typing import Optional
-from app.database import users_collection, roles_collection
+from app.database import users_collection, roles_collection, employees_collection
 from bson import ObjectId
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -94,6 +94,29 @@ async def get_current_user(token: dict = Depends(verify_token)):
     effective_permissions = await RoleService.get_user_permissions(user_mongo_id)
     user["permissions"] = effective_permissions
     
+    # Resolve and attach canonical employee_id (employees._id)
+    if not user.get("employee_id"):
+        emp_query_or = []
+        if user.get("employee_no_id"):
+            emp_query_or.append({"employee_no_id": user["employee_no_id"]})
+        if user.get("email"):
+            emp_query_or.append({"email": user["email"]})
+
+        if emp_query_or:
+            emp = await employees_collection.find_one(
+                {"$or": emp_query_or, "is_deleted": {"$ne": True}},
+                {"_id": 1, "employee_no_id": 1},
+            )
+            if emp:
+                resolved_emp_id = str(emp["_id"])
+                user["employee_id"] = resolved_emp_id
+                if emp.get("employee_no_id") and not user.get("employee_no_id"):
+                    user["employee_no_id"] = emp["employee_no_id"]
+                await users_collection.update_one(
+                    {"_id": user["_id"]},
+                    {"$set": {"employee_id": resolved_emp_id}},
+                )
+
     user["id"] = str(user.pop("_id"))
     return user
 

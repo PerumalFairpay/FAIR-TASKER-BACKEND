@@ -119,19 +119,10 @@ async def get_my_attendance_metrics(
     ),
     current_user: dict = Depends(get_current_user),
 ):
-    employee_ids = [
-        v
-        for v in (
-            current_user.get("employee_id"),
-            current_user.get("employee_no_id"),
-            current_user.get("id"),
-            current_user.get("_id"),
-        )
-        if v
-    ]
+    employee_id = current_user.get("employee_id") or current_user.get("id")
     data, error = await AttendanceService.get_metrics(
         month=month,
-        employee_id=employee_ids,
+        employee_id=employee_id,
         include_year=include_year,
         scope="self",
     )

@@ -290,7 +290,15 @@ class EmployeeService:
             employee_data["deleted_at"] = None
             employee_data["created_at"] = datetime.utcnow()
 
+            if "password" in employee_data:
+                del employee_data["password"]
+            employee_data["hashed_password"] = hashed_password
+
+            emp_result = await employees_collection.insert_one(employee_data)
+            employee_id = str(emp_result.inserted_id)
+
             user_data = {
+                "employee_id": employee_id,
                 "employee_no_id": employee_in.employee_no_id,
                 "biometric_id": employee_in.biometric_id,
                 "name": employee_in.name,
@@ -303,13 +311,6 @@ class EmployeeService:
                 "deleted_at": None,
                 "created_at": datetime.utcnow(),
             }
-
-            if "password" in employee_data:
-                del employee_data["password"]
-            employee_data["hashed_password"] = hashed_password
-
-            emp_result = await employees_collection.insert_one(employee_data)
-            employee_id = str(emp_result.inserted_id)
 
             if documents_to_save:
                 for doc in documents_to_save:
