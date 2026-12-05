@@ -97,6 +97,118 @@ async def get_my_history(
     )
 
 
+@router.get(
+    "/my-metrics",
+    dependencies=[Depends(verify_token)],
+    summary="Get current user's attendance metrics",
+    description=(
+        "Returns today, selected month, and optional year-to-date attendance metrics "
+        "(status counts, rates, work/break hours, overtime breakdown, and device breakdown) "
+        "scoped to the authenticated user."
+    ),
+)
+async def get_my_attendance_metrics(
+    month: Optional[str] = Query(
+        None,
+        description="Target month in `YYYY-MM` format (defaults to current month in company timezone).",
+        example="2026-11",
+    ),
+    include_year: bool = Query(
+        True,
+        description="Whether to include year-to-date summary metrics.",
+    ),
+    current_user: dict = Depends(get_current_user),
+):
+    employee_ids = [
+        v
+        for v in (
+            current_user.get("employee_id"),
+            current_user.get("employee_no_id"),
+            current_user.get("id"),
+            current_user.get("_id"),
+        )
+        if v
+    ]
+    data, error = await AttendanceService.get_metrics(
+        month=month,
+        employee_id=employee_ids,
+        include_year=include_year,
+        scope="self",
+    )
+    if error:
+        return error_response(message=f"Server Error: {error}", status_code=500)
+
+    return success_response(
+        message="Attendance metrics fetched successfully",
+        data=data,
+    )
+
+
+@router.get(
+    "/metrics",
+    dependencies=[Depends(verify_token)],
+    summary="Get organization-wide or filtered attendance metrics (Admin/HR)",
+    description=(
+        "Returns today, selected month, and optional year-to-date attendance metrics "
+        "with support for `month`, `department`, `employee_id`, and `status` filters."
+    ),
+)
+async def get_attendance_metrics(
+    month: Optional[str] = Query(
+        None,
+        description="Target month in `YYYY-MM` format (defaults to current month in company timezone).",
+        example="2026-11",
+    ),
+    employee_id: Optional[str] = Query(
+        None,
+        description="Filter by specific employee ID or employee_no_id.",
+    ),
+    status: Optional[str] = Query(
+        None,
+        description="Filter by attendance status (Present, Ontime, Late, Permission, Half Day, Absent, Leave, Holiday).",
+    ),
+    department: Optional[str] = Query(
+        None,
+        description="Filter by department name.",
+    ),
+    include_year: bool = Query(
+        True,
+        description="Whether to include year-to-date summary metrics.",
+    ),
+    current_user: dict = Depends(get_current_user),
+):
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    user_perms = current_user.get("permissions", [])
+
+    is_authorized = (
+        user_role in ["admin", "super_admin", "hr"]
+        or "attendance:view" in user_perms
+        or "attendance:access" in user_perms
+    )
+    if not is_authorized:
+        return error_response(
+            message="You do not have permission to view organization attendance metrics.",
+            status_code=403,
+        )
+
+    data, error = await AttendanceService.get_metrics(
+        month=month,
+        employee_id=employee_id,
+        status=status,
+        department=department,
+        include_year=include_year,
+        scope="admin",
+    )
+    if error:
+        return error_response(message=f"Server Error: {error}", status_code=500)
+
+    return success_response(
+        message="Attendance metrics fetched successfully",
+        data=data,
+    )
+
+
 @router.get("/", dependencies=[Depends(verify_token)])
 async def get_all_attendance(
     month: Optional[str] = None,
