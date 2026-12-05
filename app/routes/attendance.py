@@ -36,7 +36,6 @@ async def clock_in(
     return success_response(
         message="Clocked in successfully",
         data=data,
-        meta=metrics,
         status_code=201
     )
 
@@ -57,8 +56,7 @@ async def clock_out(
 
     return success_response(
         message="Clocked out successfully",
-        data=data,
-        meta=metrics
+        data=data
     )
 
 
@@ -95,8 +93,7 @@ async def get_my_history(
 
     return success_response(
         message="History fetched successfully",
-        data=(result or {}).get("data", []),
-        meta=(result or {}).get("metrics")
+        data=(result or {}).get("data", [])
     )
 
 
@@ -118,8 +115,7 @@ async def get_all_attendance(
 
     return success_response(
         message="Attendance records fetched",
-        data=(result or {}).get("data", []),
-        meta=(result or {}).get("metrics")
+        data=(result or {}).get("data", [])
     )
 
 

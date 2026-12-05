@@ -44,87 +44,6 @@ from app.utils import (
 class AttendanceService:
 
     @staticmethod
-    async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
-        try:
-            today = (await get_company_now()).date()
-            start_of_today = today.strftime("%Y-%m-%d")
-            start_of_month = today.replace(day=1).strftime("%Y-%m-%d")
-            start_of_year = today.replace(month=1, day=1).strftime("%Y-%m-%d")
-
-            async def aggregate_stats(start_date: str, end_date: str = None):
-                match_query = {"date": {"$gte": start_date}, "is_deleted": {"$ne": True}}
-                if end_date:
-                    match_query["date"]["$lte"] = end_date
-                if employee_id:
-                    match_query["employee_id"] = employee_id
-
-                pipeline_status = [
-                    {"$match": match_query},
-                    {"$group": {"_id": "$status", "count": {"$sum": 1}}},
-                ]
-                pipeline_detail = [
-                    {"$match": match_query},
-                    {"$group": {"_id": "$attendance_status", "count": {"$sum": 1}}},
-                ]
-
-                status_cursor = await (await attendance_collection.aggregate(pipeline_status)).to_list(length=None) if hasattr(attendance_collection.aggregate(pipeline_status), "__await__") else await attendance_collection.aggregate(pipeline_status).to_list(length=None)
-                detail_cursor = await (await attendance_collection.aggregate(pipeline_detail)).to_list(length=None) if hasattr(attendance_collection.aggregate(pipeline_detail), "__await__") else await attendance_collection.aggregate(pipeline_detail).to_list(length=None)
-
-                present_total = 0
-                absent = 0
-                leave = 0
-                holiday = 0
-
-                for doc in status_cursor:
-                    sk = str(doc["_id"] or "").lower()
-                    count = doc["count"]
-                    if sk == "present":
-                        present_total = count
-                    elif sk == "absent":
-                        absent = count
-                    elif sk == "leave":
-                        leave = count
-                    elif sk == "holiday":
-                        holiday = count
-
-                on_time = 0
-                late = 0
-                permission = 0
-                half_day = 0
-
-                for doc in detail_cursor:
-                    sk = str(doc["_id"] or "").lower()
-                    count = doc["count"]
-                    if sk == "ontime":
-                        on_time = count
-                    elif sk == "late":
-                        late = count
-                    elif sk == "permission":
-                        permission = count
-                    elif sk == "half day":
-                        half_day = count
-
-                return {
-                    "total_present": present_total,
-                    "absent": absent,
-                    "leave": leave,
-                    "holiday": holiday,
-                    "on_time": on_time,
-                    "late": late,
-                    "permission": permission,
-                    "half_day": half_day,
-                }
-
-            today_stats = await aggregate_stats(start_of_today, start_of_today)
-            month_stats = await aggregate_stats(start_of_month)
-            year_stats = await aggregate_stats(start_of_year)
-
-            return {"today": today_stats, "month": month_stats, "year": year_stats}
-        except Exception as e:
-            traceback.print_exc()
-            return {}
-
-    @staticmethod
     async def clock_in(attendance: AttendanceCreate, employee_id: str) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
         try:
             target_emp_id = employee_id
@@ -303,8 +222,7 @@ class AttendanceService:
                 res = {**existing, **attendance_data}
                 if emp:
                     res["employee_details"] = get_employee_basic_details(emp)
-                metrics = await AttendanceService.get_dashboard_metrics(employee_id=target_emp_id)
-                return normalize(res), metrics, None
+                return normalize(res), None, None
 
             attendance_data["created_at"] = datetime.utcnow()
             result = await attendance_collection.insert_one(attendance_data)
@@ -312,8 +230,7 @@ class AttendanceService:
             if emp:
                 attendance_data["employee_details"] = get_employee_basic_details(emp)
 
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=target_emp_id)
-            return normalize(attendance_data), metrics, None
+            return normalize(attendance_data), None, None
         except Exception as e:
             traceback.print_exc()
             return None, None, str(e)
@@ -452,8 +369,7 @@ class AttendanceService:
             if emp:
                 res["employee_details"] = get_employee_basic_details(emp)
 
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=target_emp_id)
-            return res, metrics, None
+            return res, None, None
         except Exception as e:
             traceback.print_exc()
             return None, None, str(e)
@@ -650,10 +566,7 @@ class AttendanceService:
 
                 result.append(r_norm)
 
-            canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=canonical_emp_id)
-
-            return {"data": result, "metrics": metrics}, None
+            return {"data": result}, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
