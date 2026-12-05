@@ -9,7 +9,8 @@ from app.database import (
     leave_types_collection,
     projects_collection,
     tasks_collection,
-    holidays_collection
+    holidays_collection,
+    blogs_collection
 )
 from app.utils import normalize, get_company_now
 import traceback
@@ -32,6 +33,16 @@ class DashboardService:
         ]
         upcoming_holidays.sort(key=lambda x: x.get("date"))
         return all_holidays, upcoming_holidays[:3]
+
+    @staticmethod
+    async def _get_latest_blogs(limit: int = 1) -> List[dict]:
+        blogs_raw = (
+            await blogs_collection.find({"is_deleted": {"$ne": True}})
+            .sort("created_at", -1)
+            .limit(limit)
+            .to_list(length=limit)
+        )
+        return [normalize(b) for b in blogs_raw]
 
     @staticmethod
     async def get_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
@@ -475,7 +486,8 @@ class DashboardService:
                     "project_analytics": project_analytics,
                     "task_analytics": task_analytics,
                     "alerts": alerts,
-                    "upcoming_events": upcoming_events
+                    "upcoming_events": upcoming_events,
+                    "blogs": await DashboardService._get_latest_blogs(1)
                 }
                 return data, None
         except Exception as e:
@@ -792,7 +804,8 @@ class DashboardService:
                     "task_metrics": task_metric_counts,
                     "upcoming_holidays": upcoming_holidays,
                     "birthdays": birthdays,
-                    "leave_insights": leave_insights
+                    "leave_insights": leave_insights,
+                    "blogs": await DashboardService._get_latest_blogs(1)
                 }
                 return data, None
 
