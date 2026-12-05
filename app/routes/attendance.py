@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, File, Path, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Path, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from typing import Optional
 import pandas as pd
@@ -127,6 +127,21 @@ async def get_all_attendance(
     "/export/excel",
     dependencies=[Depends(verify_token)],
     summary="Export attendance records as styled Excel spreadsheet",
+    description=(
+        "Generates and downloads a styled `.xlsx` attendance report for the selected month "
+        "and optional filters (employee, status, department, or search term)."
+    ),
+    responses={
+        200: {
+            "description": "Styled Excel workbook (.xlsx) containing attendance records",
+            "content": {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+        },
+        500: {"description": "Failed to generate Excel export"},
+    },
 )
 @router.get(
     "/export",
@@ -134,11 +149,27 @@ async def get_all_attendance(
     include_in_schema=False,
 )
 async def export_attendance_excel(
-    month: Optional[str] = None,
-    employee_id: Optional[str] = None,
-    status: Optional[str] = None,
-    department: Optional[str] = None,
-    search: Optional[str] = None,
+    month: Optional[str] = Query(
+        None,
+        description="Target month in `YYYY-MM` format (defaults to current month).",
+        example="2026-12",
+    ),
+    employee_id: Optional[str] = Query(
+        None,
+        description="Filter by specific employee ID.",
+    ),
+    status: Optional[str] = Query(
+        None,
+        description="Filter by attendance status (e.g., `Present`, `Late`, `Absent`, `Half-Day`, `On Leave`).",
+    ),
+    department: Optional[str] = Query(
+        None,
+        description="Filter by department ID or name.",
+    ),
+    search: Optional[str] = Query(
+        None,
+        description="Case-insensitive search by employee name or employee number (`employee_no_id`).",
+    ),
 ):
     output_stream, error = await AttendanceService.export_attendance_excel(
         month=month,
