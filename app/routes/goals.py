@@ -1,11 +1,13 @@
-from typing import Optional
-from fastapi import APIRouter, Depends, Query
+from typing import List, Optional
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse
 
 from app.auth import get_current_user, require_permission, verify_token
+from app.helper.file_handler import file_handler
 from app.helper.response_helper import error_response, success_response
 from app.utils import normalize
 from app.models.goal import (
+    GoalAttachment,
     GoalCreate,
     GoalProgressUpdate,
     GoalReviewUpdate,
@@ -135,9 +137,36 @@ async def update_goal(
 @router.patch("/{goal_id}/progress")
 async def update_goal_progress(
     goal_id: str,
-    payload: GoalProgressUpdate,
+    progress: float = Form(...),
+    note: str = Form(...),
+    milestone_id: Optional[str] = Form(None),
+    status: Optional[str] = Form(None),
+    resource_url: Optional[str] = Form(None),
+    attachments: List[UploadFile] = File([]),
     current_user: dict = Depends(get_current_user),
 ):
+    uploaded_attachments: List[GoalAttachment] = []
+    if attachments:
+        for file in attachments:
+            if hasattr(file, "filename") and file.filename:
+                uploaded = await file_handler.upload_file(file, subfolder="goals")
+                uploaded_attachments.append(
+                    GoalAttachment(
+                        file_name=file.filename,
+                        file_url=uploaded["url"],
+                        file_type=getattr(file, "content_type", None),
+                    )
+                )
+
+    payload = GoalProgressUpdate(
+        milestone_id=milestone_id or None,
+        progress=progress,
+        status=status or None,
+        note=note,
+        resource_url=resource_url or None,
+        attachments=uploaded_attachments,
+    )
+
     goal, checkin, error, status_code = await GoalService.update_progress(
         goal_id=goal_id,
         progress_in=payload,
