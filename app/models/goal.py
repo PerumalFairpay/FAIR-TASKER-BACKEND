@@ -45,7 +45,7 @@ class GoalCreate(BaseModel):
     description: Optional[str] = None
     category: str = "Skill Development"
     priority: str = "Medium"  # Low | Medium | High
-    employee_ids: List[str] = Field(..., min_length=1)
+    employee_id: str = Field(..., min_length=1)
     start_date: str
     end_date: str
     milestones: List[GoalMilestoneCreate] = []

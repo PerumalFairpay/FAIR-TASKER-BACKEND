@@ -288,7 +288,7 @@ class GoalService:
     async def create(
         goal_in: GoalCreate,
         assigner_id: str,
-    ) -> Tuple[Optional[List[dict]], Optional[str]]:
+    ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             start_dt = _parse_ymd(goal_in.start_date)
             end_dt = _parse_ymd(goal_in.end_date)
@@ -297,53 +297,42 @@ class GoalService:
             if end_dt < start_dt:
                 return None, "End date cannot be earlier than start date."
 
-            clean_emp_ids = []
-            seen = set()
-            for eid in goal_in.employee_ids:
-                val = str(eid).strip()
-                if val and val not in seen:
-                    seen.add(val)
-                    clean_emp_ids.append(val)
-
-            if not clean_emp_ids:
-                return None, "At least one employee must be selected."
+            emp_id = str(goal_in.employee_id).strip()
+            if not emp_id:
+                return None, "An employee must be selected."
 
             now = utc_now()
-            created_docs = []
+            milestones = _normalize_milestones(goal_in.milestones)
+            progress, status = _compute_goal_progress_and_status(milestones, "not_started", 0.0)
+            doc = {
+                "title": goal_in.title.strip(),
+                "description": goal_in.description.strip() if goal_in.description else None,
+                "category": goal_in.category.strip() or "Skill Development",
+                "priority": goal_in.priority.strip() or "Medium",
+                "employee_id": emp_id,
+                "assigned_by": str(assigner_id),
+                "start_date": goal_in.start_date.strip(),
+                "end_date": goal_in.end_date.strip(),
+                "status": status,
+                "progress": progress,
+                "milestones": milestones,
+                "admin_review": {
+                    "review_status": "pending",
+                    "rating": None,
+                    "feedback": None,
+                    "reviewed_by": None,
+                    "reviewed_at": None,
+                },
+                "is_deleted": False,
+                "deleted_at": None,
+                "created_at": now,
+                "updated_at": now,
+            }
+            res = await goals_collection.insert_one(doc)
+            doc["_id"] = res.inserted_id
 
-            for emp_id in clean_emp_ids:
-                milestones = _normalize_milestones(goal_in.milestones)
-                progress, status = _compute_goal_progress_and_status(milestones, "not_started", 0.0)
-                doc = {
-                    "title": goal_in.title.strip(),
-                    "description": goal_in.description.strip() if goal_in.description else None,
-                    "category": goal_in.category.strip() or "Skill Development",
-                    "priority": goal_in.priority.strip() or "Medium",
-                    "employee_id": emp_id,
-                    "assigned_by": str(assigner_id),
-                    "start_date": goal_in.start_date.strip(),
-                    "end_date": goal_in.end_date.strip(),
-                    "status": status,
-                    "progress": progress,
-                    "milestones": milestones,
-                    "admin_review": {
-                        "review_status": "pending",
-                        "rating": None,
-                        "feedback": None,
-                        "reviewed_by": None,
-                        "reviewed_at": None,
-                    },
-                    "is_deleted": False,
-                    "deleted_at": None,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                res = await goals_collection.insert_one(doc)
-                doc["_id"] = res.inserted_id
-                created_docs.append(doc)
-
-            enriched = await GoalService._enrich_goals(created_docs)
-            return enriched, None
+            enriched = await GoalService._enrich_goals([doc])
+            return enriched[0], None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)

@@ -34,11 +34,11 @@ async def create_goal(
         or "Admin"
     )
 
-    goals, error = await GoalService.create(payload, assigner_id=assigner_id)
+    goal, error = await GoalService.create(payload, assigner_id=assigner_id)
     if error:
         is_validation = any(
             k in error.lower()
-            for k in ("invalid date", "end date", "at least one employee")
+            for k in ("invalid date", "end date", "employee must be selected")
         )
         return error_response(
             message=error,
@@ -46,12 +46,12 @@ async def create_goal(
         )
 
     NotificationHelper.trigger_assignee_notification(
-        assignee_ids=payload.employee_ids,
+        assignee_ids=[payload.employee_id],
         title="New Performance Goal Assigned",
         body=f"{assigner_name} assigned you the goal \"{payload.title}\" ({payload.start_date} to {payload.end_date}).",
         notification_type="goal_assigned",
         data={
-            "goal_ids": [g.get("id") for g in (goals or [])],
+            "goal_id": (goal or {}).get("id"),
             "assigned_by": assigner_id,
         },
         url="/goals",
@@ -60,7 +60,7 @@ async def create_goal(
 
     return success_response(
         message="Goal assigned successfully",
-        data=goals[0] if goals and len(goals) == 1 else goals,
+        data=goal,
         status_code=201,
     )
 
