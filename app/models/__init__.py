@@ -33,4 +33,16 @@ from .feedback import FeedbackAttachment, FeedbackBase, FeedbackCreate, Feedback
 from .chat import ChatMessageBase, ChatMessageCreate, ChatMessageResponse, ChatSessionBase, ChatSessionCreate, ChatSessionUpdate, ChatSessionResponse
 from .ticket import TicketAttachment, TicketMessageBase, TicketMessageCreate, TicketMessageResponse, TicketBase, TicketCreate, TicketUpdate, TicketStatusUpdate, TicketAssignUpdate
 from .wfh import WFHRequestBase, WFHRequestCreate, WFHRequestUpdate, WFHRequestStatusUpdate, WFHRequestResponse
+from .goal import (
+    GoalAttachment,
+    GoalMilestoneCreate,
+    GoalMilestone,
+    GoalAdminReview,
+    GoalCreate,
+    GoalUpdate,
+    GoalProgressUpdate,
+    GoalReviewUpdate,
+    GoalCheckinResponse,
+    GoalResponse,
+)
 

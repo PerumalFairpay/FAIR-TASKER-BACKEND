@@ -40,6 +40,8 @@ PERMISSIONS_DATA = [
     {"code": "user:view", "name": "View Users", "module": "User", "description": "Can view and manage user accounts"},
     {"code": "wfh:view", "name": "View WFH", "module": "WFH", "description": "Can view Work From Home requests and logs"},
     {"code": "wfh:access", "name": "WFH Access (Manage)", "module": "WFH", "description": "Can review, approve, and reject Work From Home requests"},
+    {"code": "goal:view", "name": "View Goals", "module": "Goal", "description": "Can view own assigned goals and log progress updates"},
+    {"code": "goal:access", "name": "Goal Access (Manage)", "module": "Goal", "description": "Can create, assign, edit, delete, and review employee goals"},
 ]
 
 
@@ -149,6 +151,7 @@ async def seed():
             "document:view",
             "shift:view",
             "wfh:view",
+            "goal:view",
         }
 
         emp_perm_docs = await permissions_collection.find({

@@ -33,6 +33,7 @@ from app.routes import (
     tickets,
     wfh_requests,
     notifications,
+    goals,
 )
 
 api_router = APIRouter()
@@ -70,5 +71,6 @@ api_router.include_router(users.router)
 api_router.include_router(tickets.router)
 api_router.include_router(wfh_requests.router)
 api_router.include_router(notifications.router)
+api_router.include_router(goals.router)
 
 
