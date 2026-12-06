@@ -308,7 +308,6 @@ class GoalService:
                 "title": goal_in.title.strip(),
                 "description": goal_in.description.strip() if goal_in.description else None,
                 "category": goal_in.category.strip() or "Skill Development",
-                "priority": goal_in.priority.strip() or "Medium",
                 "employee_id": emp_id,
                 "assigned_by": str(assigner_id),
                 "start_date": goal_in.start_date.strip(),
@@ -452,8 +451,6 @@ class GoalService:
                 update_fields["description"] = goal_in.description.strip() or None
             if goal_in.category is not None:
                 update_fields["category"] = goal_in.category.strip()
-            if goal_in.priority is not None:
-                update_fields["priority"] = goal_in.priority.strip()
 
             new_start = goal_in.start_date.strip() if goal_in.start_date is not None else existing.get("start_date")
             new_end = goal_in.end_date.strip() if goal_in.end_date is not None else existing.get("end_date")
@@ -514,9 +511,10 @@ class GoalService:
             if not existing:
                 return None, None, "Goal not found", 404
 
+            is_manager = _is_goal_manager(current_user)
             my_ids = _user_identity_ids(current_user)
-            if str(existing.get("employee_id", "")) not in my_ids:
-                return None, None, "Only the assigned employee can update progress on this goal", 403
+            if not is_manager and str(existing.get("employee_id", "")) not in my_ids:
+                return None, None, "You can only update progress on your own assigned goals", 403
 
             now = utc_now()
             milestones = list(existing.get("milestones") or [])

@@ -44,7 +44,6 @@ class GoalCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
     category: str = "Skill Development"
-    priority: str = "Medium"  # Low | Medium | High
     employee_id: str = Field(..., min_length=1)
     start_date: str
     end_date: str
@@ -55,7 +54,6 @@ class GoalUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     description: Optional[str] = None
     category: Optional[str] = None
-    priority: Optional[str] = None
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     status: Optional[str] = None
@@ -100,7 +98,6 @@ class GoalResponse(BaseModel):
     title: str
     description: Optional[str] = None
     category: str
-    priority: str
     employee_id: str
     assigned_by: str
     start_date: str
