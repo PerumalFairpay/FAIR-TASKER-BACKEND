@@ -514,10 +514,9 @@ class GoalService:
             if not existing:
                 return None, None, "Goal not found", 404
 
-            is_manager = _is_goal_manager(current_user)
             my_ids = _user_identity_ids(current_user)
-            if not is_manager and str(existing.get("employee_id", "")) not in my_ids:
-                return None, None, "You can only update progress on your own assigned goals", 403
+            if str(existing.get("employee_id", "")) not in my_ids:
+                return None, None, "Only the assigned employee can update progress on this goal", 403
 
             now = utc_now()
             milestones = list(existing.get("milestones") or [])
