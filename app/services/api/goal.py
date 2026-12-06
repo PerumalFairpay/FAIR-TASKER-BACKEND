@@ -358,7 +358,9 @@ class GoalService:
         category: Optional[str] = None,
         cycle_label: Optional[str] = None,
         search: Optional[str] = None,
-    ) -> Tuple[Optional[List[dict]], Optional[dict], Optional[str]]:
+        page: int = 1,
+        limit: int = 12,
+    ) -> Tuple[Optional[List[dict]], Optional[dict], Optional[dict], Optional[str]]:
         try:
             is_manager = _is_goal_manager(current_user)
             my_ids = list(_user_identity_ids(current_user))
@@ -367,7 +369,8 @@ class GoalService:
 
             if not is_manager or scope == "mine":
                 if not my_ids:
-                    return [], _compute_metrics([]), None
+                    empty_meta = {"page": page, "limit": limit, "total_items": 0, "total_pages": 1}
+                    return [], empty_meta, _compute_metrics([]), None
                 query["employee_id"] = {"$in": my_ids}
             elif employee_id and employee_id.lower() != "all":
                 query["employee_id"] = employee_id
@@ -397,10 +400,20 @@ class GoalService:
                 enriched = [g for g in enriched if g.get("health_status") == "overdue"]
 
             metrics = _compute_metrics(enriched)
-            return enriched, metrics, None
+            total_items = len(enriched)
+            total_pages = max(1, (total_items + limit - 1) // limit)
+            start = (page - 1) * limit
+            paginated = enriched[start : start + limit]
+            meta = {
+                "page": page,
+                "limit": limit,
+                "total_items": total_items,
+                "total_pages": total_pages,
+            }
+            return paginated, meta, metrics, None
         except Exception as e:
             traceback.print_exc()
-            return None, None, str(e)
+            return None, None, None, str(e)
 
     @staticmethod
     async def get_by_id(

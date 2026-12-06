@@ -1,8 +1,10 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
 
 from app.auth import get_current_user, require_permission, verify_token
 from app.helper.response_helper import error_response, success_response
+from app.utils import normalize
 from app.models.goal import (
     GoalCreate,
     GoalProgressUpdate,
@@ -71,9 +73,11 @@ async def list_goals(
     category: Optional[str] = Query(None, description="Filter by category"),
     cycle_label: Optional[str] = Query(None, description="Filter by cycle label"),
     search: Optional[str] = Query(None, description="Search title, description, or milestones"),
+    page: int = Query(1, ge=1, description="Page number"),
+    limit: int = Query(12, ge=1, le=100, description="Items per page"),
     current_user: dict = Depends(get_current_user),
 ):
-    goals, metrics, error = await GoalService.list(
+    goals, meta, metrics, error = await GoalService.list(
         current_user=current_user,
         scope=scope,
         employee_id=employee_id,
@@ -81,14 +85,21 @@ async def list_goals(
         category=category,
         cycle_label=cycle_label,
         search=search,
+        page=page,
+        limit=limit,
     )
     if error:
         return error_response(message=f"Failed to fetch goals: {error}", status_code=500)
 
-    return success_response(
-        message="Goals fetched successfully",
-        data=goals,
-        meta=metrics,
+    return JSONResponse(
+        status_code=200,
+        content={
+            "success": True,
+            "message": "Goals fetched successfully",
+            "data": normalize(goals),
+            "meta": meta,
+            "metrics": metrics,
+        },
     )
 
 
