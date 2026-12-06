@@ -321,7 +321,6 @@ class GoalService:
                     "priority": goal_in.priority.strip() or "Medium",
                     "employee_id": emp_id,
                     "assigned_by": str(assigner_id),
-                    "cycle_label": goal_in.cycle_label.strip() if goal_in.cycle_label else None,
                     "start_date": goal_in.start_date.strip(),
                     "end_date": goal_in.end_date.strip(),
                     "status": status,
@@ -356,7 +355,6 @@ class GoalService:
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         category: Optional[str] = None,
-        cycle_label: Optional[str] = None,
         search: Optional[str] = None,
         page: int = 1,
         limit: int = 12,
@@ -381,15 +379,11 @@ class GoalService:
             if category and category.lower() != "all":
                 query["category"] = category
 
-            if cycle_label and cycle_label.lower() != "all":
-                query["cycle_label"] = cycle_label
-
             if search and search.strip():
                 pattern = {"$regex": search.strip(), "$options": "i"}
                 query["$or"] = [
                     {"title": pattern},
                     {"description": pattern},
-                    {"cycle_label": pattern},
                     {"milestones.title": pattern},
                 ]
 
@@ -471,8 +465,6 @@ class GoalService:
                 update_fields["category"] = goal_in.category.strip()
             if goal_in.priority is not None:
                 update_fields["priority"] = goal_in.priority.strip()
-            if goal_in.cycle_label is not None:
-                update_fields["cycle_label"] = goal_in.cycle_label.strip() or None
 
             new_start = goal_in.start_date.strip() if goal_in.start_date is not None else existing.get("start_date")
             new_end = goal_in.end_date.strip() if goal_in.end_date is not None else existing.get("end_date")

@@ -46,7 +46,6 @@ class GoalCreate(BaseModel):
     category: str = "Skill Development"
     priority: str = "Medium"  # Low | Medium | High
     employee_ids: List[str] = Field(..., min_length=1)
-    cycle_label: Optional[str] = None
     start_date: str
     end_date: str
     milestones: List[GoalMilestoneCreate] = []
@@ -57,7 +56,6 @@ class GoalUpdate(BaseModel):
     description: Optional[str] = None
     category: Optional[str] = None
     priority: Optional[str] = None
-    cycle_label: Optional[str] = None
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     status: Optional[str] = None
@@ -105,7 +103,6 @@ class GoalResponse(BaseModel):
     priority: str
     employee_id: str
     assigned_by: str
-    cycle_label: Optional[str] = None
     start_date: str
     end_date: str
     status: str
