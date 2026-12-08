@@ -42,6 +42,7 @@ PERMISSIONS_DATA = [
     {"code": "wfh:access", "name": "WFH Access (Manage)", "module": "WFH", "description": "Can review, approve, and reject Work From Home requests"},
     {"code": "goal:view", "name": "View Goals", "module": "Goal", "description": "Can view own assigned goals and log progress updates"},
     {"code": "goal:access", "name": "Goal Access (Manage)", "module": "Goal", "description": "Can create, assign, edit, delete, and review employee goals"},
+    {"code": "fyro:view", "name": "View Fyro", "module": "Fyro", "description": "Can access and use Fyro AI assistant"},
 ]
 
 
