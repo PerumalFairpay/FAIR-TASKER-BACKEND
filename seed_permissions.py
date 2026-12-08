@@ -145,14 +145,10 @@ async def seed():
             "dashboard:view",
             "my_attendance:view",
             "leave:view",
-            "expense:view",
-            "asset:view",
-            "project:view",
             "task:view",
-            "document:view",
-            "shift:view",
             "wfh:view",
             "goal:view",
+            "fyro:view",
         }
 
         emp_perm_docs = await permissions_collection.find({
