@@ -26,7 +26,6 @@ PERMISSIONS_DATA = [
     {"code": "attendance:access", "name": "Attendance Access (Manage)", "module": "Attendance", "description": "Can manage and review attendance and overtime requests"},
     {"code": "leave:view", "name": "View Leaves", "module": "Leave", "description": "Can view leave history and leave balances"},
     {"code": "leave:access", "name": "Leave Access (Manage)", "module": "Leave", "description": "Can manage and configure leave types and rules"},
-    {"code": "payslip:view", "name": "View Payslips", "module": "Payroll", "description": "Can view and download payslips"},
     {"code": "expense:view", "name": "View Expenses", "module": "Expense", "description": "Can view expense claims and reports"},
     {"code": "asset:view", "name": "View Assets", "module": "Asset", "description": "Can view company assets and inventory"},
     {"code": "project:view", "name": "View Projects", "module": "Project", "description": "Can view projects"},
@@ -41,6 +40,9 @@ PERMISSIONS_DATA = [
     {"code": "user:view", "name": "View Users", "module": "User", "description": "Can view and manage user accounts"},
     {"code": "wfh:view", "name": "View WFH", "module": "WFH", "description": "Can view Work From Home requests and logs"},
     {"code": "wfh:access", "name": "WFH Access (Manage)", "module": "WFH", "description": "Can review, approve, and reject Work From Home requests"},
+    {"code": "goal:view", "name": "View Goals", "module": "Goal", "description": "Can view own assigned goals and log progress updates"},
+    {"code": "goal:access", "name": "Goal Access (Manage)", "module": "Goal", "description": "Can create, assign, edit, delete, and review employee goals"},
+    {"code": "fyro:view", "name": "View Fyro", "module": "Fyro", "description": "Can access and use Fyro AI assistant"},
 ]
 
 
@@ -143,7 +145,6 @@ async def seed():
             "dashboard:view",
             "my_attendance:view",
             "leave:view",
-            "payslip:view",
             "expense:view",
             "asset:view",
             "project:view",
@@ -151,6 +152,7 @@ async def seed():
             "document:view",
             "shift:view",
             "wfh:view",
+            "goal:view",
         }
 
         emp_perm_docs = await permissions_collection.find({

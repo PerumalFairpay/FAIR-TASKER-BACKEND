@@ -173,6 +173,7 @@ class NotificationHelper:
         notification_type: str = "task_assigned",
         data: Optional[Dict[str, Any]] = None,
         url: Optional[str] = None,
+        exclude_user_id: Optional[str] = None,
     ) -> None:
         """Resolves mixed user/employee IDs in assigned_to and dispatches notifications."""
         if not assignee_ids:
@@ -185,6 +186,7 @@ class NotificationHelper:
                 notification_type=notification_type,
                 data=data,
                 url=url,
+                exclude_user_id=exclude_user_id,
             )
         )
 
@@ -197,6 +199,7 @@ class NotificationHelper:
         notification_type: str = "task_assigned",
         data: Optional[Dict[str, Any]] = None,
         url: Optional[str] = None,
+        exclude_user_id: Optional[str] = None,
     ) -> None:
         """Resolves each ID (either a direct user_id or an employee_id) and notifies them."""
         try:
@@ -219,6 +222,9 @@ class NotificationHelper:
                     uid = await cls.get_user_id_for_employee(employee_id=aid)
                     if uid:
                         resolved_user_ids.append(uid)
+
+            if exclude_user_id:
+                resolved_user_ids = [uid for uid in resolved_user_ids if uid != str(exclude_user_id)]
 
             if resolved_user_ids:
                 await cls.notify_users(

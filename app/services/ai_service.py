@@ -61,7 +61,6 @@ ADMIN_ONLY_COLLECTIONS = {
     "users",
     "roles",
     "clients",
-    "payslip_components",
     "expenses",
     "expense_categories",
 }
@@ -71,7 +70,6 @@ PERSONAL_SCOPED_COLLECTIONS = {
     "attendance",
     "leave_requests",
     "wfh_requests",
-    "payslips",
     "tasks",
     "projects",
     "eod_reports",
@@ -169,7 +167,7 @@ def _build_scope_filter(
             return None, "Access Denied: Unable to resolve your employee ID for attendance."
         return {"employee_id": {"$in": ids}}, None
 
-    if collection_name in {"leave_requests", "wfh_requests", "payslips"}:
+    if collection_name in {"leave_requests", "wfh_requests"}:
         if not emp_id_str:
             return None, f"Access Denied: Unable to resolve your employee ID for {collection_name}."
         return {"employee_id": emp_id_str}, None
@@ -505,7 +503,7 @@ async def chat_stream(query: str, history: list, user: dict) -> AsyncGenerator[s
     access_scope_note = (
         "Full organization-wide read access across allowed HRM collections."
         if is_admin
-        else "STRICT EMPLOYEE SCOPE: You may ONLY access this employee's own personal records (profile, attendance, leaves, WFH, payslips, tasks, projects, EOD reports, assets, tickets, feedback) and public company data (holidays, blogs, departments, shifts, leave types, active documents). Never fabricate or infer other employees' data."
+        else "STRICT EMPLOYEE SCOPE: You may ONLY access this employee's own personal records (profile, attendance, leaves, WFH, tasks, projects, EOD reports, assets, tickets, feedback) and public company data (holidays, blogs, departments, shifts, leave types, active documents). Never fabricate or infer other employees' data."
     )
 
     system_prompt = (

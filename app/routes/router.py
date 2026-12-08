@@ -25,8 +25,6 @@ from app.routes import (
     checklist_templates,
     settings,
     nda,
-    payslip,
-    payslip_component,
     feedback,
     shifts,
     ai,
@@ -35,6 +33,7 @@ from app.routes import (
     tickets,
     wfh_requests,
     notifications,
+    goals,
 )
 
 api_router = APIRouter()
@@ -64,8 +63,6 @@ api_router.include_router(profile.router)
 api_router.include_router(checklist_templates.router)
 api_router.include_router(settings.router)
 api_router.include_router(nda.router)
-api_router.include_router(payslip.router)
-api_router.include_router(payslip_component.router)
 api_router.include_router(feedback.router)
 api_router.include_router(shifts.router)
 api_router.include_router(ai.router)
@@ -74,5 +71,6 @@ api_router.include_router(users.router)
 api_router.include_router(tickets.router)
 api_router.include_router(wfh_requests.router)
 api_router.include_router(notifications.router)
+api_router.include_router(goals.router)
 
 

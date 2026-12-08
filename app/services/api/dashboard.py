@@ -9,7 +9,8 @@ from app.database import (
     leave_types_collection,
     projects_collection,
     tasks_collection,
-    holidays_collection
+    holidays_collection,
+    blogs_collection
 )
 from app.utils import normalize, get_company_now
 import traceback
@@ -18,25 +19,46 @@ import traceback
 class DashboardService:
 
     @staticmethod
+    def _extract_role(current_user: dict) -> str:
+        role_val = current_user.get("role", "employee")
+        return role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "employee").lower()
+
+    @staticmethod
+    async def _get_holidays(today_str: str) -> Tuple[List[dict], List[dict]]:
+        all_holidays_raw = await holidays_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
+        all_holidays = [normalize(h) for h in all_holidays_raw]
+        upcoming_holidays = [
+            h for h in all_holidays
+            if h.get("date") >= today_str and h.get("status") == "Active"
+        ]
+        upcoming_holidays.sort(key=lambda x: x.get("date"))
+        return all_holidays, upcoming_holidays[:3]
+
+    @staticmethod
+    async def _get_latest_blogs(limit: int = 1) -> List[dict]:
+        blogs_raw = (
+            await blogs_collection.find({"is_deleted": {"$ne": True}})
+            .sort("created_at", -1)
+            .limit(limit)
+            .to_list(length=limit)
+        )
+        return [normalize(b) for b in blogs_raw]
+
+    @staticmethod
     async def get_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
+        user_role = DashboardService._extract_role(current_user)
+        if user_role in ["admin", "super_admin"]:
+            return await DashboardService.get_admin_dashboard_data(current_user)
+        return await DashboardService.get_employee_dashboard_data(current_user)
+
+    @staticmethod
+    async def get_admin_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
         try:
-            role_val = current_user.get("role", "employee")
-            user_role = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "employee").lower()
             company_now = await get_company_now()
             today_str = company_now.strftime("%Y-%m-%d")
+            all_holidays, upcoming_holidays = await DashboardService._get_holidays(today_str)
 
-            # Common Data: Upcoming Holidays
-            all_holidays_raw = await holidays_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
-            all_holidays = [normalize(h) for h in all_holidays_raw]
-
-            upcoming_holidays = [
-                h for h in all_holidays
-                if h.get("date") >= today_str and h.get("status") == "Active"
-            ]
-            upcoming_holidays.sort(key=lambda x: x.get("date"))
-            upcoming_holidays = upcoming_holidays[:3]
-
-            if user_role in ["admin", "super_admin"]:
+            if True:
                 # --- ADMIN DASHBOARD ---
                 now_utc = company_now.replace(tzinfo=None)
                 today_str = company_now.strftime("%Y-%m-%d")
@@ -464,11 +486,22 @@ class DashboardService:
                     "project_analytics": project_analytics,
                     "task_analytics": task_analytics,
                     "alerts": alerts,
-                    "upcoming_events": upcoming_events
+                    "upcoming_events": upcoming_events,
+                    "blogs": await DashboardService._get_latest_blogs(1)
                 }
                 return data, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
 
-            else:
+    @staticmethod
+    async def get_employee_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            company_now = await get_company_now()
+            today_str = company_now.strftime("%Y-%m-%d")
+            all_holidays, upcoming_holidays = await DashboardService._get_holidays(today_str)
+
+            if True:
                 # --- EMPLOYEE DASHBOARD ---
                 employee_id = current_user.get("employee_no_id")
                 if not employee_id:
@@ -771,7 +804,8 @@ class DashboardService:
                     "task_metrics": task_metric_counts,
                     "upcoming_holidays": upcoming_holidays,
                     "birthdays": birthdays,
-                    "leave_insights": leave_insights
+                    "leave_insights": leave_insights,
+                    "blogs": await DashboardService._get_latest_blogs(1)
                 }
                 return data, None
 

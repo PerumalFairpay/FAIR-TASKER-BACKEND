@@ -123,18 +123,6 @@ COLLECTION_CATALOG: Dict[str, Dict[str, Any]] = {
     # =========================================================================
     # 4. PAYROLL & EXPENSES
     # =========================================================================
-    "payslips": {
-        "description": "Monthly employee payslips: employee_id, month, year, basic_salary, allowances, deductions, net_salary, status.",
-        "use_for": ["payslip", "salary slip", "my salary", "paycheck", "net pay", "monthly pay"],
-        "related_collections": ["employees", "payslip_components"],
-        "access": "personal",
-    },
-    "payslip_components": {
-        "description": "Master salary/payslip earning and deduction component definitions: name, type (Earning/Deduction), calculation_type.",
-        "use_for": ["payslip components", "salary components", "allowances", "deductions"],
-        "related_collections": ["payslips"],
-        "access": "admin_only",
-    },
     "expenses": {
         "description": "Company operational expenses: expense_category_id, amount, purpose, payment_mode, date.",
         "use_for": ["expenses", "company expenses", "spending", "expense report"],
@@ -247,9 +235,6 @@ def find_collections_by_intent(query: str, allowed_collections: List[str], top_k
         "late": ["attendance"],
         "absent": ["attendance"],
         "present": ["attendance"],
-        "salary": ["payslips", "payslip_components"],
-        "payslip": ["payslips"],
-        "pay": ["payslips"],
         "expense": ["expenses", "expense_categories"],
         "expenses": ["expenses", "expense_categories"],
         "task": ["tasks", "projects"],

@@ -44,87 +44,6 @@ from app.utils import (
 class AttendanceService:
 
     @staticmethod
-    async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
-        try:
-            today = (await get_company_now()).date()
-            start_of_today = today.strftime("%Y-%m-%d")
-            start_of_month = today.replace(day=1).strftime("%Y-%m-%d")
-            start_of_year = today.replace(month=1, day=1).strftime("%Y-%m-%d")
-
-            async def aggregate_stats(start_date: str, end_date: str = None):
-                match_query = {"date": {"$gte": start_date}, "is_deleted": {"$ne": True}}
-                if end_date:
-                    match_query["date"]["$lte"] = end_date
-                if employee_id:
-                    match_query["employee_id"] = employee_id
-
-                pipeline_status = [
-                    {"$match": match_query},
-                    {"$group": {"_id": "$status", "count": {"$sum": 1}}},
-                ]
-                pipeline_detail = [
-                    {"$match": match_query},
-                    {"$group": {"_id": "$attendance_status", "count": {"$sum": 1}}},
-                ]
-
-                status_cursor = await (await attendance_collection.aggregate(pipeline_status)).to_list(length=None) if hasattr(attendance_collection.aggregate(pipeline_status), "__await__") else await attendance_collection.aggregate(pipeline_status).to_list(length=None)
-                detail_cursor = await (await attendance_collection.aggregate(pipeline_detail)).to_list(length=None) if hasattr(attendance_collection.aggregate(pipeline_detail), "__await__") else await attendance_collection.aggregate(pipeline_detail).to_list(length=None)
-
-                present_total = 0
-                absent = 0
-                leave = 0
-                holiday = 0
-
-                for doc in status_cursor:
-                    sk = str(doc["_id"] or "").lower()
-                    count = doc["count"]
-                    if sk == "present":
-                        present_total = count
-                    elif sk == "absent":
-                        absent = count
-                    elif sk == "leave":
-                        leave = count
-                    elif sk == "holiday":
-                        holiday = count
-
-                on_time = 0
-                late = 0
-                permission = 0
-                half_day = 0
-
-                for doc in detail_cursor:
-                    sk = str(doc["_id"] or "").lower()
-                    count = doc["count"]
-                    if sk == "ontime":
-                        on_time = count
-                    elif sk == "late":
-                        late = count
-                    elif sk == "permission":
-                        permission = count
-                    elif sk == "half day":
-                        half_day = count
-
-                return {
-                    "total_present": present_total,
-                    "absent": absent,
-                    "leave": leave,
-                    "holiday": holiday,
-                    "on_time": on_time,
-                    "late": late,
-                    "permission": permission,
-                    "half_day": half_day,
-                }
-
-            today_stats = await aggregate_stats(start_of_today, start_of_today)
-            month_stats = await aggregate_stats(start_of_month)
-            year_stats = await aggregate_stats(start_of_year)
-
-            return {"today": today_stats, "month": month_stats, "year": year_stats}
-        except Exception as e:
-            traceback.print_exc()
-            return {}
-
-    @staticmethod
     async def clock_in(attendance: AttendanceCreate, employee_id: str) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
         try:
             target_emp_id = employee_id
@@ -244,7 +163,7 @@ class AttendanceService:
                 status = "Present"
                 attendance_status = "Half Day"
             elif is_late:
-                status = "Late"
+                status = "Present"
                 attendance_status = "Late"
             else:
                 status = "Present"
@@ -303,8 +222,7 @@ class AttendanceService:
                 res = {**existing, **attendance_data}
                 if emp:
                     res["employee_details"] = get_employee_basic_details(emp)
-                metrics = await AttendanceService.get_dashboard_metrics(employee_id=target_emp_id)
-                return normalize(res), metrics, None
+                return normalize(res), None, None
 
             attendance_data["created_at"] = datetime.utcnow()
             result = await attendance_collection.insert_one(attendance_data)
@@ -312,8 +230,7 @@ class AttendanceService:
             if emp:
                 attendance_data["employee_details"] = get_employee_basic_details(emp)
 
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=target_emp_id)
-            return normalize(attendance_data), metrics, None
+            return normalize(attendance_data), None, None
         except Exception as e:
             traceback.print_exc()
             return None, None, str(e)
@@ -452,8 +369,7 @@ class AttendanceService:
             if emp:
                 res["employee_details"] = get_employee_basic_details(emp)
 
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=target_emp_id)
-            return res, metrics, None
+            return res, None, None
         except Exception as e:
             traceback.print_exc()
             return None, None, str(e)
@@ -522,6 +438,455 @@ class AttendanceService:
             return None, None, str(e)
 
     @staticmethod
+    def _resolve_month_range(month: Optional[str], reference_dt: datetime) -> Tuple[str, str, str]:
+        """Return (YYYY-MM, start_date, end_date) for the given month or reference date."""
+        dt = None
+        if month:
+            try:
+                dt = datetime.strptime(month.strip(), "%Y-%m")
+            except ValueError:
+                dt = None
+        if dt is None:
+            dt = reference_dt.replace(tzinfo=None)
+
+        start_dt = dt.replace(day=1)
+        if dt.month == 12:
+            last_day = dt.replace(year=dt.year + 1, month=1, day=1) - timedelta(days=1)
+        else:
+            last_day = dt.replace(month=dt.month + 1, day=1) - timedelta(days=1)
+        return start_dt.strftime("%Y-%m"), start_dt.strftime("%Y-%m-%d"), last_day.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _build_status_filter(status: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Build a MongoDB filter matching both primary status and detailed attendance_status."""
+        if not status:
+            return None
+        s = status.strip().lower()
+        if not s or s == "all":
+            return None
+        if s == "present":
+            return {"status": {"$in": ["Present", "Late", "Overtime"]}}
+        if s in ("ontime", "on time", "on_time"):
+            return {
+                "status": "Present",
+                "is_late": {"$ne": True},
+                "is_permission": {"$ne": True},
+                "is_half_day": {"$ne": True},
+                "attendance_status": {"$nin": ["Late", "Permission", "Half Day"]},
+            }
+        if s == "late":
+            return {
+                "$or": [
+                    {"status": "Late"},
+                    {"attendance_status": "Late"},
+                    {
+                        "is_late": True,
+                        "status": "Present",
+                        "attendance_status": {"$nin": ["Permission", "Half Day"]},
+                    },
+                ]
+            }
+        if s == "permission":
+            return {"$or": [{"attendance_status": "Permission"}, {"is_permission": True}]}
+        if s in ("half day", "half-day", "half_day"):
+            return {"$or": [{"attendance_status": "Half Day"}, {"is_half_day": True}]}
+        if s == "absent":
+            return {"status": "Absent"}
+        if s in ("leave", "on leave"):
+            return {"status": "Leave"}
+        if s == "holiday":
+            return {"status": "Holiday"}
+        return {"status": status.strip()}
+
+    @staticmethod
+    async def _resolve_scope_employees(
+        employee_id: Optional[Any] = None,
+        department: Optional[str] = None,
+    ) -> Tuple[List[dict], Optional[List[str]], Dict[str, dict], int]:
+        """Resolve employees in scope, their candidate IDs, lookup map, and active headcount."""
+        all_employees = await employees_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
+        emp_map: Dict[str, dict] = {}
+        for e in all_employees:
+            e_norm = normalize(e)
+            emp_map[str(e["_id"])] = e_norm
+            if e_norm.get("employee_no_id"):
+                emp_map[str(e_norm["employee_no_id"])] = e_norm
+
+        if employee_id is not None:
+            raw_ids = (
+                [str(v).strip() for v in employee_id if v]
+                if isinstance(employee_id, (list, set, tuple))
+                else [str(employee_id).strip()]
+            )
+            raw_ids = [v for v in raw_ids if v]
+            matched_map: Dict[str, dict] = {}
+            for cand in raw_ids:
+                emp = emp_map.get(cand)
+                if emp:
+                    matched_map[str(emp["id"])] = emp
+
+            scoped = list(matched_map.values())
+            if department:
+                scoped = [e for e in scoped if e.get("department") == department]
+
+            candidate_ids = set(raw_ids) if not department else set()
+            for emp in scoped:
+                candidate_ids.add(str(emp["id"]))
+                if emp.get("employee_no_id"):
+                    candidate_ids.add(str(emp["employee_no_id"]))
+
+            active_count = len([e for e in scoped if e.get("status", "Active") != "Inactive"])
+            return scoped, list(candidate_ids), emp_map, active_count
+
+        if department:
+            scoped = [e for e in emp_map.values() if e.get("department") == department]
+            # Deduplicate by canonical id
+            unique_scoped = list({str(e["id"]): e for e in scoped}.values())
+            candidate_ids = []
+            for emp in unique_scoped:
+                candidate_ids.append(str(emp["id"]))
+                if emp.get("employee_no_id"):
+                    candidate_ids.append(str(emp["employee_no_id"]))
+            active_count = len([e for e in unique_scoped if e.get("status", "Active") != "Inactive"])
+            return unique_scoped, candidate_ids, emp_map, active_count
+
+        unique_all = list({str(e["id"]): e for e in emp_map.values()}.values())
+        candidate_ids = list(emp_map.keys())
+        active_count = len([e for e in unique_all if e.get("status", "Active") != "Inactive"])
+        return unique_all, candidate_ids, emp_map, active_count
+
+    @staticmethod
+    def _summarize_attendance_records(
+        records: List[dict],
+        total_employees: int,
+        is_today: bool = False,
+    ) -> Dict[str, Any]:
+        """Compute normalized attendance, work-hour, break, overtime, and device metrics."""
+        on_time = 0
+        late = 0
+        permission = 0
+        half_day = 0
+        absent = 0
+        leave = 0
+        lop_days = 0
+        holiday = 0
+
+        active_clocked_in = 0
+        clocked_out = 0
+        on_break_now = 0
+        unique_employees = set()
+
+        total_work_hours = 0.0
+        work_hour_records = 0
+        total_break_hours = 0.0
+        break_hour_records = 0
+
+        ot_total_hours = 0.0
+        ot_approved_hours = 0.0
+        ot_pending_hours = 0.0
+        ot_rejected_hours = 0.0
+        ot_not_requested_hours = 0.0
+        ot_approved_count = 0
+        ot_pending_count = 0
+        ot_rejected_count = 0
+        ot_not_requested_count = 0
+
+        device_breakdown: Dict[str, int] = {
+            "Web": 0,
+            "Biometric": 0,
+            "Mobile": 0,
+            "Auto Sync": 0,
+        }
+
+        for r in records:
+            emp_key = str(r.get("employee_id") or "")
+            if emp_key:
+                unique_employees.add(emp_key)
+
+            primary = str(r.get("status") or "").strip()
+            sub = str(r.get("attendance_status") or "").strip()
+            sub_lower = sub.lower()
+            leave_code = str(r.get("leave_type_code") or "").strip().upper()
+
+            if primary in ("Present", "Late", "Overtime"):
+                if sub_lower == "permission" or r.get("is_permission"):
+                    permission += 1
+                elif sub_lower == "half day" or r.get("is_half_day"):
+                    half_day += 1
+                elif primary == "Late" or sub_lower == "late" or r.get("is_late"):
+                    late += 1
+                else:
+                    on_time += 1
+            elif primary == "Absent":
+                absent += 1
+            elif primary == "Leave":
+                leave += 1
+                if leave_code == "LOP" or sub_lower == "lop":
+                    lop_days += 1
+            elif primary == "Holiday":
+                holiday += 1
+
+            has_clock_in = bool(r.get("clock_in"))
+            has_clock_out = bool(r.get("clock_out"))
+            if has_clock_in and not has_clock_out:
+                active_clocked_in += 1
+            elif has_clock_in and has_clock_out:
+                clocked_out += 1
+
+            if r.get("is_on_break"):
+                on_break_now += 1
+
+            wh = float(r.get("total_work_hours") or 0.0)
+            if wh > 0:
+                total_work_hours += wh
+                work_hour_records += 1
+
+            bh = float(r.get("total_break_hours") or 0.0)
+            if bh <= 0 and isinstance(r.get("breaks"), list) and r["breaks"]:
+                bh = sum(float(b.get("duration_minutes") or 0.0) for b in r["breaks"]) / 60.0
+            if bh > 0:
+                total_break_hours += bh
+                break_hour_records += 1
+
+            ot_hrs = float(r.get("overtime_hours") or 0.0)
+            ot_status = r.get("ot_status")
+            ot_total_hours += ot_hrs
+            if ot_status == "Approved":
+                ot_approved_count += 1
+                app_hrs = r.get("approved_overtime_hours")
+                ot_approved_hours += float(app_hrs) if app_hrs is not None and float(app_hrs) > 0 else ot_hrs
+            elif ot_status == "Pending":
+                ot_pending_count += 1
+                req_hrs = r.get("requested_overtime_hours")
+                ot_pending_hours += float(req_hrs) if req_hrs is not None else ot_hrs
+            elif ot_status == "Rejected":
+                ot_rejected_count += 1
+                req_hrs = r.get("requested_overtime_hours")
+                ot_rejected_hours += float(req_hrs) if req_hrs is not None else ot_hrs
+            elif ot_hrs > 0:
+                ot_not_requested_count += 1
+                ot_not_requested_hours += ot_hrs
+
+            raw_device = str(r.get("device_type") or "Web").strip() or "Web"
+            device_key = next(
+                (k for k in device_breakdown if k.lower() == raw_device.lower()),
+                raw_device,
+            )
+            device_breakdown[device_key] = device_breakdown.get(device_key, 0) + 1
+
+        total_present = on_time + late + permission + half_day
+        total_records = len(records)
+
+        if is_today:
+            scheduled_today = max(0, total_employees - holiday)
+            attendance_rate = round((total_present / scheduled_today) * 100, 1) if scheduled_today > 0 else 0.0
+        else:
+            working_den = total_present + absent + leave
+            attendance_rate = round((total_present / working_den) * 100, 1) if working_den > 0 else 0.0
+
+        punctuality_rate = (
+            round(((total_present - late) / total_present) * 100, 1)
+            if total_present > 0
+            else 0.0
+        )
+
+        summary: Dict[str, Any] = {
+            "total_employees": total_employees,
+            "total_records": total_records,
+            "total_present": total_present,
+            "on_time": on_time,
+            "late": late,
+            "permission": permission,
+            "half_day": half_day,
+            "absent": absent,
+            "leave": leave,
+            "lop_days": lop_days,
+            "holiday": holiday,
+            "attendance_rate": attendance_rate,
+            "punctuality_rate": punctuality_rate,
+            "total_work_hours": round(total_work_hours, 2),
+            "avg_work_hours": round(total_work_hours / work_hour_records, 2) if work_hour_records > 0 else 0.0,
+            "total_break_hours": round(total_break_hours, 2),
+        }
+
+        if is_today:
+            summary.update({
+                "not_marked": max(0, total_employees - len(unique_employees)),
+                "active_clocked_in": active_clocked_in,
+                "clocked_out": clocked_out,
+                "on_break_now": on_break_now,
+            })
+        else:
+            summary.update({
+                "avg_break_hours": round(total_break_hours / break_hour_records, 2) if break_hour_records > 0 else 0.0,
+                "overtime": {
+                    "total_hours": round(ot_total_hours, 2),
+                    "approved_hours": round(ot_approved_hours, 2),
+                    "pending_hours": round(ot_pending_hours, 2),
+                    "rejected_hours": round(ot_rejected_hours, 2),
+                    "not_requested_hours": round(ot_not_requested_hours, 2),
+                    "approved_count": ot_approved_count,
+                    "pending_count": ot_pending_count,
+                    "rejected_count": ot_rejected_count,
+                    "not_requested_count": ot_not_requested_count,
+                },
+            })
+
+        summary["device_breakdown"] = device_breakdown
+        return summary
+
+    @staticmethod
+    async def get_metrics(
+        month: Optional[str] = None,
+        employee_id: Optional[Any] = None,
+        status: Optional[str] = None,
+        department: Optional[str] = None,
+        include_year: bool = True,
+        scope: str = "admin",
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        """Compute today, selected month, and optional year-to-date attendance metrics."""
+        try:
+            tz_name = await get_company_timezone_name()
+            company_now = await get_company_now()
+            today_str = company_now.strftime("%Y-%m-%d")
+
+            resolved_month, month_start, month_end = AttendanceService._resolve_month_range(month, company_now)
+            year_str = resolved_month[:4]
+            year_start = f"{year_str}-01-01"
+            year_end = f"{year_str}-12-31"
+
+            _, candidate_ids, emp_map, active_headcount = await AttendanceService._resolve_scope_employees(
+                employee_id=employee_id,
+                department=department,
+            )
+
+            if scope == "self" and active_headcount == 0:
+                total_employees = 1
+            else:
+                total_employees = active_headcount
+
+            if employee_id is None and department and not candidate_ids:
+                empty_today = AttendanceService._summarize_attendance_records([], 0, is_today=True)
+                empty_today["date"] = today_str
+                empty_month = AttendanceService._summarize_attendance_records([], 0, is_today=False)
+                empty_year = AttendanceService._summarize_attendance_records([], 0, is_today=False) if include_year else None
+                return {
+                    "scope": scope,
+                    "filters": {
+                        "month": resolved_month,
+                        "department": department,
+                        "employee_id": None,
+                        "status": status,
+                    },
+                    "period": {
+                        "month": resolved_month,
+                        "month_start_date": month_start,
+                        "month_end_date": month_end,
+                        "year": year_str,
+                        "year_start_date": year_start,
+                        "year_end_date": year_end,
+                        "timezone": tz_name,
+                    },
+                    "today": empty_today,
+                    "month": empty_month,
+                    "year": empty_year,
+                }, None
+
+            date_window = (
+                {"$or": [{"date": {"$gte": year_start, "$lte": year_end}}, {"date": today_str}]}
+                if include_year
+                else {"$or": [{"date": {"$gte": month_start, "$lte": month_end}}, {"date": today_str}]}
+            )
+
+            conditions: List[Dict[str, Any]] = [
+                {"is_deleted": {"$ne": True}},
+                date_window,
+            ]
+            if candidate_ids is not None:
+                conditions.append({"employee_id": {"$in": candidate_ids}})
+
+            status_filter = AttendanceService._build_status_filter(status)
+            if status_filter:
+                conditions.append(status_filter)
+
+            query = {"$and": conditions} if len(conditions) > 1 else conditions[0]
+            projection = {
+                "employee_id": 1,
+                "date": 1,
+                "status": 1,
+                "attendance_status": 1,
+                "is_late": 1,
+                "is_permission": 1,
+                "is_half_day": 1,
+                "leave_type_code": 1,
+                "clock_in": 1,
+                "clock_out": 1,
+                "total_work_hours": 1,
+                "total_break_hours": 1,
+                "breaks": 1,
+                "is_on_break": 1,
+                "overtime_hours": 1,
+                "requested_overtime_hours": 1,
+                "approved_overtime_hours": 1,
+                "ot_status": 1,
+                "device_type": 1,
+            }
+
+            raw_records = await attendance_collection.find(query, projection).to_list(length=None)
+
+            # Deduplicate per canonical employee + date while excluding records of deleted employees
+            # when scanning org-wide without explicit self IDs
+            scoped_records: List[dict] = []
+            for r in raw_records:
+                emp_id_val = str(r.get("employee_id") or "")
+                if emp_id_val in emp_map or scope == "self":
+                    scoped_records.append(r)
+
+            today_records = [r for r in scoped_records if r.get("date") == today_str]
+            month_records = [r for r in scoped_records if month_start <= str(r.get("date") or "") <= month_end]
+            year_records = [r for r in scoped_records if year_start <= str(r.get("date") or "") <= year_end] if include_year else []
+
+            today_summary = AttendanceService._summarize_attendance_records(today_records, total_employees, is_today=True)
+            today_summary["date"] = today_str
+            month_summary = AttendanceService._summarize_attendance_records(month_records, total_employees, is_today=False)
+            year_summary = (
+                AttendanceService._summarize_attendance_records(year_records, total_employees, is_today=False)
+                if include_year
+                else None
+            )
+
+            filter_emp_val = (
+                str(employee_id)
+                if isinstance(employee_id, str)
+                else (candidate_ids[0] if scope == "self" and candidate_ids else None)
+            )
+
+            return {
+                "scope": scope,
+                "filters": {
+                    "month": resolved_month,
+                    "department": department,
+                    "employee_id": filter_emp_val,
+                    "status": status,
+                },
+                "period": {
+                    "month": resolved_month,
+                    "month_start_date": month_start,
+                    "month_end_date": month_end,
+                    "year": year_str,
+                    "year_start_date": year_start,
+                    "year_end_date": year_end,
+                    "timezone": tz_name,
+                },
+                "today": today_summary,
+                "month": month_summary,
+                "year": year_summary,
+            }, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
     async def list(
         month: Optional[str] = None,
         employee_id: Optional[str] = None,
@@ -529,36 +894,13 @@ class AttendanceService:
         department: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
-            # Determine start and end date based on month (format: YYYY-MM) or default to current month
-            now = datetime.utcnow()
-            if month:
-                try:
-                    dt = datetime.strptime(month, "%Y-%m")
-                    start_date = dt.replace(day=1).strftime("%Y-%m-%d")
-                    if dt.month == 12:
-                        last_day = dt.replace(year=dt.year + 1, month=1, day=1) - timedelta(days=1)
-                    else:
-                        last_day = dt.replace(month=dt.month + 1, day=1) - timedelta(days=1)
-                    end_date = last_day.strftime("%Y-%m-%d")
-                except Exception:
-                    start_date = now.replace(day=1).strftime("%Y-%m-%d")
-                    if now.month == 12:
-                        last_day = now.replace(year=now.year + 1, month=1, day=1) - timedelta(days=1)
-                    else:
-                        last_day = now.replace(month=now.month + 1, day=1) - timedelta(days=1)
-                    end_date = last_day.strftime("%Y-%m-%d")
-            else:
-                start_date = now.replace(day=1).strftime("%Y-%m-%d")
-                if now.month == 12:
-                    last_day = now.replace(year=now.year + 1, month=1, day=1) - timedelta(days=1)
-                else:
-                    last_day = now.replace(month=now.month + 1, day=1) - timedelta(days=1)
-                end_date = last_day.strftime("%Y-%m-%d")
+            company_now = await get_company_now()
+            _, start_date, end_date = AttendanceService._resolve_month_range(month, company_now)
 
-            query = {
-                "is_deleted": {"$ne": True},
-                "date": {"$gte": start_date, "$lte": end_date}
-            }
+            conditions: List[Dict[str, Any]] = [
+                {"is_deleted": {"$ne": True}},
+                {"date": {"$gte": start_date, "$lte": end_date}},
+            ]
 
             if employee_id:
                 emp = await employees_collection.find_one({
@@ -569,13 +911,15 @@ class AttendanceService:
                 })
                 if emp:
                     emp_mongo_id = str(emp.get("_id"))
-                    emp_bio_id = str(emp.get("employee_no_id"))
-                    query["employee_id"] = {"$in": [emp_mongo_id, emp_bio_id]}
+                    emp_bio_id = emp.get("employee_no_id")
+                    emp_ids = [emp_mongo_id] + ([str(emp_bio_id)] if emp_bio_id else [])
+                    conditions.append({"employee_id": {"$in": emp_ids}})
                 else:
-                    query["employee_id"] = employee_id
+                    conditions.append({"employee_id": employee_id})
 
-            if status:
-                query["status"] = status
+            status_filter = AttendanceService._build_status_filter(status)
+            if status_filter:
+                conditions.append(status_filter)
 
             if department and not employee_id:
                 dept_emps = await employees_collection.find(
@@ -587,7 +931,9 @@ class AttendanceService:
                     dept_emp_ids.append(str(de["_id"]))
                     if de.get("employee_no_id"):
                         dept_emp_ids.append(str(de["employee_no_id"]))
-                query["employee_id"] = {"$in": dept_emp_ids}
+                conditions.append({"employee_id": {"$in": dept_emp_ids}})
+
+            query = {"$and": conditions} if len(conditions) > 1 else conditions[0]
 
             records = (
                 await attendance_collection.find(query)
@@ -650,10 +996,7 @@ class AttendanceService:
 
                 result.append(r_norm)
 
-            canonical_emp_id = emp_map[employee_id]["id"] if employee_id and employee_id in emp_map else employee_id
-            metrics = await AttendanceService.get_dashboard_metrics(employee_id=canonical_emp_id)
-
-            return {"data": result, "metrics": metrics}, None
+            return {"data": result}, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
