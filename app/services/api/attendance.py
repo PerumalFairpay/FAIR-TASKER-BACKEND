@@ -117,7 +117,9 @@ class AttendanceService:
 
             start_minutes = work_start.hour * 60 + work_start.minute
             end_minutes = work_end.hour * 60 + work_end.minute
-            mid_minutes = start_minutes + (end_minutes - start_minutes) // 2
+            if end_minutes <= start_minutes:
+                end_minutes += 1440
+            mid_minutes = (start_minutes + (end_minutes - start_minutes) // 2) % 1440
             mid_shift_hour, mid_shift_min = divmod(mid_minutes, 60)
             mid_shift_time = _time(mid_shift_hour, mid_shift_min)
 
@@ -293,6 +295,15 @@ class AttendanceService:
     async def clock_out(attendance: AttendanceUpdate, employee_id: str, date: str) -> Tuple[Optional[dict], Optional[dict], Optional[str]]:
         try:
             emp, target_emp_id, existing = await AttendanceService._resolve_employee_and_attendance(employee_id, date)
+
+            if not existing:
+                try:
+                    prev_date = (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+                    _, _, prev_existing = await AttendanceService._resolve_employee_and_attendance(employee_id, prev_date)
+                    if prev_existing and prev_existing.get("clock_in") and not prev_existing.get("clock_out"):
+                        existing = prev_existing
+                except Exception:
+                    pass
 
             if not existing:
                 return None, None, "No clock-in record found for this date"
@@ -1381,13 +1392,23 @@ class AttendanceService:
             )
             tz_name = await get_company_timezone_name()
             from zoneinfo import ZoneInfo
-            today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+            now_tz = datetime.now(ZoneInfo(tz_name))
+            today_str = now_tz.strftime("%Y-%m-%d")
 
             existing = await attendance_collection.find_one({
                 "employee_id": {"$in": valid_ids},
                 "date": today_str,
                 "is_deleted": {"$ne": True},
             })
+            if not existing:
+                yesterday_str = (now_tz - timedelta(days=1)).strftime("%Y-%m-%d")
+                existing = await attendance_collection.find_one({
+                    "employee_id": {"$in": valid_ids},
+                    "date": yesterday_str,
+                    "ot_start_time": {"$exists": True, "$ne": None},
+                    "ot_end_time": {"$in": [None, ""]},
+                    "is_deleted": {"$ne": True},
+                })
             if not existing:
                 return None, "No attendance record found for today"
 
@@ -1428,13 +1449,23 @@ class AttendanceService:
             )
             tz_name = await get_company_timezone_name()
             from zoneinfo import ZoneInfo
-            today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
+            now_tz = datetime.now(ZoneInfo(tz_name))
+            today_str = now_tz.strftime("%Y-%m-%d")
 
             existing = await attendance_collection.find_one({
                 "employee_id": {"$in": valid_ids},
                 "date": today_str,
                 "is_deleted": {"$ne": True},
             })
+            if not existing:
+                yesterday_str = (now_tz - timedelta(days=1)).strftime("%Y-%m-%d")
+                existing = await attendance_collection.find_one({
+                    "employee_id": {"$in": valid_ids},
+                    "date": yesterday_str,
+                    "ot_start_time": {"$exists": True, "$ne": None},
+                    "ot_end_time": {"$in": [None, ""]},
+                    "is_deleted": {"$ne": True},
+                })
             if not existing:
                 return None, "No attendance record found for today"
 
