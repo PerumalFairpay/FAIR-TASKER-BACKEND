@@ -62,15 +62,22 @@ class EmployeeService:
         if not ids:
             return
         dept_docs = await departments_collection.find(
-            {"_id": {"$in": list(ids)}, "is_deleted": {"$ne": True}},
-            {"name": 1}
+            {"_id": {"$in": list(ids)}, "is_deleted": {"$ne": True}}
         ).to_list(length=None)
-        id_to_name = {str(d["_id"]): d.get("name") for d in dept_docs}
+        id_to_doc = {str(d["_id"]): normalize(d) for d in dept_docs}
         for emp in employees:
-            if emp.get("department_id") in id_to_name:
-                emp["department"] = id_to_name[emp["department_id"]]
-            if emp.get("designation_id") in id_to_name:
-                emp["designation"] = id_to_name[emp["designation_id"]]
+            dept_id = emp.get("department_id")
+            desig_id = emp.get("designation_id")
+            if dept_id in id_to_doc:
+                emp["department"] = id_to_doc[dept_id].get("name")
+                emp["department_details"] = id_to_doc[dept_id]
+            else:
+                emp["department_details"] = None
+            if desig_id in id_to_doc:
+                emp["designation"] = id_to_doc[desig_id].get("name")
+                emp["designation_details"] = id_to_doc[desig_id]
+            else:
+                emp["designation_details"] = None
 
     @staticmethod
     async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
