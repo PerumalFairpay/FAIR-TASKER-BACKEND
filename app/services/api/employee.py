@@ -385,7 +385,7 @@ class EmployeeService:
             return None, 0, str(e)
 
     @staticmethod
-    async def get_summary() -> Tuple[Optional[List[dict]], Optional[str]]:
+    async def get_summary() -> Tuple[Optional[dict], Optional[str]]:
         try:
             projection = {
                 "employee_no_id": 1,
@@ -406,7 +406,12 @@ class EmployeeService:
                 "lop_rule_01": 1,
             }
             employees = await employees_collection.find({"is_deleted": {"$ne": True}}, projection).to_list(length=None)
-            return [normalize(emp) for emp in employees], None
+            grouped: dict = {}
+            for emp in employees:
+                normalized = normalize(emp)
+                dept = normalized.get("department") or "Unassigned"
+                grouped.setdefault(dept, []).append(normalized)
+            return grouped, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
