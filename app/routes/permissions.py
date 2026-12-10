@@ -7,7 +7,7 @@ from app.helper.response_helper import success_response, error_response
 router = APIRouter(prefix="/permissions", tags=["permissions"], dependencies=[Depends(verify_token)])
 
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("", status_code=status.HTTP_201_CREATED)
 async def create_permission(permission: PermissionCreate):
     data, error = await PermissionService.create(permission)
     if error:
@@ -16,7 +16,7 @@ async def create_permission(permission: PermissionCreate):
     return success_response(message="Permission created successfully", data=data, status_code=201)
 
 
-@router.get("/")
+@router.get("")
 async def get_permissions():
     data, error = await PermissionService.list()
     if error:

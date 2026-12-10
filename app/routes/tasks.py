@@ -10,7 +10,7 @@ from app.auth import verify_token, get_current_user
 router = APIRouter(prefix="/tasks", tags=["tasks"], dependencies=[Depends(verify_token)])
 
 
-@router.post("/")
+@router.post("")
 async def create_task(
     project_id: str = Form(...),
     task_name: str = Form(...),
@@ -82,7 +82,7 @@ async def create_task(
     return success_response(message="Task created successfully", data=data, status_code=201)
 
 
-@router.get("/")
+@router.get("")
 async def get_tasks(
     project_id: Optional[str] = None, 
     assigned_to: Optional[str] = None, 

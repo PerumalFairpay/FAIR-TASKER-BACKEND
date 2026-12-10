@@ -15,7 +15,7 @@ class ChangePasswordRequest(BaseModel):
     new_password: str
 
 
-@router.get("/")
+@router.get("")
 async def get_profile(current_user: dict = Depends(get_current_user)):
     data, error = await ProfileService.get_profile(current_user)
     if error:

@@ -200,7 +200,7 @@ async def get_attendance_metrics(
     )
 
 
-@router.get("/", dependencies=[Depends(verify_token)])
+@router.get("", dependencies=[Depends(verify_token)])
 async def get_all_attendance(
     month: Optional[str] = None,
     employee_id: Optional[str] = None,

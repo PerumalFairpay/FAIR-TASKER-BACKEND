@@ -7,7 +7,7 @@ from app.auth import verify_token, get_current_user
 router = APIRouter(prefix="/shifts", tags=["shifts"])
 
 
-@router.post("/", dependencies=[Depends(verify_token)])
+@router.post("", dependencies=[Depends(verify_token)])
 async def create_shift(shift: ShiftCreate, current_user: dict = Depends(get_current_user)):
     data, error = await ShiftService.create(shift)
     if error:
@@ -15,7 +15,7 @@ async def create_shift(shift: ShiftCreate, current_user: dict = Depends(get_curr
     return success_response(message="Shift created successfully", data=data, status_code=201)
 
 
-@router.get("/", dependencies=[Depends(verify_token)])
+@router.get("", dependencies=[Depends(verify_token)])
 async def get_shifts(page: int = 1, limit: int = 10):
     data, meta, error = await ShiftService.list(page=page, limit=limit)
     if error:

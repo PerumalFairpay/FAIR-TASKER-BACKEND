@@ -29,7 +29,7 @@ async def get_all_roles():
     return success_response(message="Roles fetched successfully", data=data)
 
 
-@router.get("/")
+@router.get("")
 async def get_roles():
     data, error = await RoleService.list()
     if error:
@@ -54,7 +54,7 @@ async def create_role_post(role: RoleCreate, current_user: dict = Depends(get_cu
     return success_response(message="Role created successfully", data=data, status_code=201)
 
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("", status_code=status.HTTP_201_CREATED)
 async def create_role(role: RoleCreate):
     data, error = await RoleService.create(role)
     if error:

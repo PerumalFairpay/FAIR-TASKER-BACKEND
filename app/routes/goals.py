@@ -23,7 +23,7 @@ router = APIRouter(
 )
 
 
-@router.post("/", status_code=201)
+@router.post("", status_code=201)
 async def create_goal(
     payload: GoalCreate,
     current_user: dict = Depends(require_permission("goal:access")),
@@ -67,7 +67,7 @@ async def create_goal(
     )
 
 
-@router.get("/")
+@router.get("")
 async def list_goals(
     scope: Optional[str] = Query(None, description="Optional 'mine' to fetch only current user's goals"),
     employee_id: Optional[str] = Query(None, description="Filter by employee_id (Admin/Manager only)"),

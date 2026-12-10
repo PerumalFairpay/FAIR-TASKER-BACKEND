@@ -9,7 +9,7 @@ from app.auth import get_current_user
 router = APIRouter(prefix="/feedback", tags=["feedback"])
 
 
-@router.post("/")
+@router.post("")
 async def create_feedback(
     type: str = Form(
         ...,
@@ -72,7 +72,7 @@ async def create_feedback(
     )
 
 
-@router.get("/")
+@router.get("")
 async def get_feedbacks(
     user_id: Optional[str] = None,
     status: Optional[str] = None,

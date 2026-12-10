@@ -16,7 +16,7 @@ async def get_public_settings():
     return success_response(message="Public settings fetched", data=data)
 
 
-@router.get("/", dependencies=[Depends(verify_token)])
+@router.get("", dependencies=[Depends(verify_token)])
 async def get_settings():
     data, error = await SettingsService.get_settings()
     if error:
@@ -24,7 +24,7 @@ async def get_settings():
     return success_response(message="Settings fetched", data=data)
 
 
-@router.put("/", dependencies=[Depends(verify_token)])
+@router.put("", dependencies=[Depends(verify_token)])
 async def update_settings(settings: Dict[str, Any]):
     data, error = await SettingsService.update_settings(settings)
     if error:
