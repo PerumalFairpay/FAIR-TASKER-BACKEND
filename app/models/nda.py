@@ -8,7 +8,9 @@ class NDARequestBase(BaseModel):
     last_name: str
     email: EmailStr
     mobile: Optional[str] = None
-    designation: str
+    designation_id: Optional[str] = None
+    department_id: Optional[str] = None
+    designation: Optional[str] = None
     department: Optional[str] = None
     address: Optional[str] = None
     residential_address: Optional[str] = None
@@ -113,7 +115,9 @@ class NDADropdownItem(BaseModel):
     mobile: str
     address: Optional[str] = None
     residential_address: Optional[str] = None
-    designation: str
+    designation_id: Optional[str] = None
+    department_id: Optional[str] = None
+    designation: Optional[str] = None
     department: Optional[str] = None
 
     class Config:
@@ -133,6 +137,8 @@ class NDARegenerateRequest(BaseModel):
     last_name: Optional[str] = None
     email: Optional[EmailStr] = None
     mobile: Optional[str] = None
+    designation_id: Optional[str] = None
+    department_id: Optional[str] = None
     designation: Optional[str] = None
     department: Optional[str] = None
     address: Optional[str] = None

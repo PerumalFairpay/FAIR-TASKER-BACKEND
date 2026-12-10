@@ -5,6 +5,7 @@ from bson import ObjectId
 from app.database import nda_requests_collection
 from app.models import NDARequestCreate, NDARegenerateRequest, NDARequestUpdate
 from app.utils import normalize
+from app.services.api.employee import EmployeeService
 import traceback
 
 
@@ -60,6 +61,9 @@ class NDAService:
             token = str(uuid.uuid4())
 
             nda_data = nda_request.dict()
+            dept_error = await EmployeeService._validate_and_sync_dept_fields(nda_data)
+            if dept_error:
+                return None, None, dept_error
             nda_data["token"] = token
             nda_data["status"] = "Pending"
             nda_data["created_at"] = datetime.utcnow()
@@ -93,6 +97,9 @@ class NDAService:
             update_data["token"] = new_token
             update_data["status"] = "Pending"
             update_data["updated_at"] = datetime.utcnow()
+            dept_error = await EmployeeService._validate_and_sync_dept_fields(update_data)
+            if dept_error:
+                return None, None, dept_error
             update_data["documents"] = []
             update_data["signature"] = None
             update_data["signed_pdf_path"] = None
@@ -199,6 +206,9 @@ class NDAService:
         try:
             if update_data:
                 update_data["updated_at"] = datetime.utcnow()
+            dept_error = await EmployeeService._validate_and_sync_dept_fields(update_data)
+            if dept_error:
+                return None, None, dept_error
                 await nda_requests_collection.update_one(
                     {"token": token}, {"$set": update_data}
                 )
