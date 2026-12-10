@@ -56,6 +56,8 @@ class EmployeeBase(BaseModel):
     employee_type: Optional[str] = None
     employee_no_id: str
     biometric_id: Optional[str] = None
+    department_id: Optional[str] = None
+    designation_id: Optional[str] = None
     department: Optional[str] = None
     designation: Optional[str] = None
     role: Optional[str] = None
@@ -104,6 +106,8 @@ class EmployeeUpdate(BaseModel):
     employee_type: Optional[str] = None
     employee_no_id: Optional[str] = None
     biometric_id: Optional[str] = None
+    department_id: Optional[str] = None
+    designation_id: Optional[str] = None
     department: Optional[str] = None
     designation: Optional[str] = None
     role: Optional[str] = None
@@ -144,6 +148,8 @@ class EmployeeBasicDetails(BaseModel):
     last_name: Optional[str] = ""
     name: Optional[str] = ""  # Display name
     email: Optional[EmailStr] = None
+    designation_id: Optional[str] = None
+    department_id: Optional[str] = None
     designation: Optional[str] = None
     department: Optional[str] = None
     profile_picture: Optional[str] = None

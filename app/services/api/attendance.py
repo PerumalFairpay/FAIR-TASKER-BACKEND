@@ -75,8 +75,11 @@ class AttendanceService:
             if shift_id and ObjectId.is_valid(shift_id):
                 shift = await shifts_collection.find_one({"_id": ObjectId(shift_id), "is_deleted": {"$ne": True}})
 
-            if not shift and emp and emp.get("department"):
-                dept = await departments_collection.find_one({"name": emp.get("department"), "is_deleted": {"$ne": True}})
+            if not shift and emp and (emp.get("department_id") or emp.get("department")):
+                if emp.get("department_id") and ObjectId.is_valid(emp.get("department_id")):
+                    dept = await departments_collection.find_one({"_id": ObjectId(emp.get("department_id")), "is_deleted": {"$ne": True}})
+                else:
+                    dept = await departments_collection.find_one({"name": emp.get("department"), "is_deleted": {"$ne": True}})
                 if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
                     shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"]), "is_deleted": {"$ne": True}})
 
@@ -340,8 +343,11 @@ class AttendanceService:
                     if emp and emp.get("shift_id") and ObjectId.is_valid(emp["shift_id"]):
                         shift = await shifts_collection.find_one({"_id": ObjectId(emp["shift_id"])})
 
-                    if not shift and emp and emp.get("department"):
-                        dept = await departments_collection.find_one({"name": emp.get("department")})
+                    if not shift and emp and (emp.get("department_id") or emp.get("department")):
+                        if emp.get("department_id") and ObjectId.is_valid(emp.get("department_id")):
+                            dept = await departments_collection.find_one({"_id": ObjectId(emp.get("department_id"))})
+                        else:
+                            dept = await departments_collection.find_one({"name": emp.get("department")})
                         if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
                             shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
 
