@@ -206,9 +206,9 @@ class NDAService:
         try:
             if update_data:
                 update_data["updated_at"] = datetime.utcnow()
-            dept_error = await EmployeeService._validate_and_sync_dept_fields(update_data)
-            if dept_error:
-                return None, None, dept_error
+                dept_error = await EmployeeService._validate_and_sync_dept_fields(update_data)
+                if dept_error:
+                    return None, dept_error
                 await nda_requests_collection.update_one(
                     {"token": token}, {"$set": update_data}
                 )
