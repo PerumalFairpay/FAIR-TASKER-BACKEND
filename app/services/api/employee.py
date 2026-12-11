@@ -396,10 +396,13 @@ class EmployeeService:
         search: Optional[str] = None,
         status: Optional[str] = None,
         role: Optional[str] = None,
-        work_mode: Optional[str] = None
+        work_mode: Optional[str] = None,
+        department_ids: Optional[List[str]] = None
     ) -> Tuple[Optional[List[dict]], int, Optional[str]]:
         try:
             query = {"is_deleted": {"$ne": True}}
+            if department_ids is not None:
+                query["department_id"] = {"$in": department_ids}
             if status:
                 query["status"] = status
             if role:

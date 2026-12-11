@@ -6,7 +6,8 @@ from app.services.api.employee import EmployeeService
 from app.helper.file_handler import file_handler
 from typing import Optional, List
 import json
-from app.auth import verify_token
+from app.auth import verify_token, get_current_user
+from app.helper.department_scope import get_accessible_department_ids, can_access_department
 
 router = APIRouter(prefix="/employees", tags=["employees"], dependencies=[Depends(verify_token)])
 
@@ -154,15 +155,18 @@ async def get_employees(
     search: Optional[str] = None,
     status: Optional[str] = None,
     role: Optional[str] = None,
-    work_mode: Optional[str] = None
+    work_mode: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
 ):
+    accessible_dept_ids = get_accessible_department_ids(current_user)
     data, total_items, error = await EmployeeService.list(
         page=page,
         limit=limit,
         search=search,
         status=status,
         role=role,
-        work_mode=work_mode
+        work_mode=work_mode,
+        department_ids=accessible_dept_ids
     )
     if error:
         return error_response(message=f"Failed to fetch employees: {error}", status_code=500)
@@ -206,11 +210,14 @@ async def get_employee_summary_details(employee_id: str):
 
 
 @router.get("/{employee_id}")
-async def get_employee(employee_id: str):
+async def get_employee(employee_id: str, current_user: dict = Depends(get_current_user)):
     data, error = await EmployeeService.get(employee_id)
     if error:
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
+    is_self = str(data.get("id", "")) == str(current_user.get("employee_id", ""))
+    if not is_self and not can_access_department(current_user, data.get("department_id")):
+        return error_response(message="You do not have permission to view this employee", status_code=403)
     return success_response(
         message="Employee fetched successfully",
         data=data

@@ -9,6 +9,7 @@ from app.helper.file_handler import save_upload_file
 from app.services.leave_email_service import send_leave_application_email, send_leave_status_email
 from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
+from app.helper.department_scope import can_access_department, get_accessible_department_ids
 from app.utils import get_company_now
 
 router = APIRouter(prefix="/leave-requests", tags=["leave-requests"], dependencies=[Depends(verify_token)])
@@ -251,6 +252,14 @@ async def update_leave_status(
     has_leave_access = "leave:access" in user_perms
     if user_role != "admin" and not has_leave_access:
         return error_response(message="Only administrators or authorized managers can approve or reject leave requests.", status_code=403)
+
+    if get_accessible_department_ids(current_user) is not None:
+        existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+        if fetch_err or not existing_leave:
+            return error_response(message=fetch_err or "Leave request not found", status_code=404)
+        emp_dept_id = (existing_leave.get("employee_details") or {}).get("department_id")
+        if not can_access_department(current_user, emp_dept_id):
+            return error_response(message="You can only manage leave requests for your assigned departments.", status_code=403)
 
     update_data = LeaveRequestUpdate(
         status=status_update.status,
