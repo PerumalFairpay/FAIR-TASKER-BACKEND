@@ -97,6 +97,8 @@ class WFHRequestService:
                 "request_type": "Permanent" if is_permanent else "Temporary",
                 "reason": request_data.reason,
                 "status": "Pending",
+                "approved_reason": None,
+                "is_show": False,
                 "rejection_reason": None,
                 "reviewed_by": None,
                 "reviewed_at": None,
@@ -230,8 +232,16 @@ class WFHRequestService:
 
             if status_update.status == "Rejected":
                 update_fields["rejection_reason"] = status_update.rejection_reason
+                update_fields["approved_reason"] = None
+                update_fields["is_show"] = False
+            elif status_update.status == "Approved":
+                update_fields["approved_reason"] = status_update.approved_reason
+                update_fields["is_show"] = bool(status_update.is_show)
+                update_fields["rejection_reason"] = None
             else:
                 update_fields["rejection_reason"] = None
+                update_fields["approved_reason"] = None
+                update_fields["is_show"] = False
 
             # CRITICAL: If Approved, update Employee's work_mode to "Remote" (Work From Home)
             if status_update.status == "Approved":

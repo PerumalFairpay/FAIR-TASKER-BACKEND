@@ -164,20 +164,32 @@ async def get_leave_requests(
             "limit": total_items
         }
 
+    for item in data or []:
+        if not item.get("is_show"):
+            item.pop("approved_reason", None)
+
     # If employee, attach their leave balances inside meta as well
-    if user_role == "employee" and target_emp_id:
-        balances = await LeaveRequestService.get_employee_leave_balances(target_emp_id)
-        meta["balances"] = balances
+    if user_role == "employee":
+        if target_emp_id:
+            balances = await LeaveRequestService.get_employee_leave_balances(target_emp_id)
+            meta["balances"] = balances
 
     return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
 
 
 @router.get("/{leave_request_id}")
-async def get_leave_request(leave_request_id: str):
+async def get_leave_request(
+    leave_request_id: str,
+    current_user: dict = Depends(get_current_user)
+):
     data, error = await LeaveRequestService.get(leave_request_id)
     if error:
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
+
+    if data and not data.get("is_show"):
+        data.pop("approved_reason", None)
+
     return success_response(message="Leave request fetched successfully", data=data)
 
 
@@ -254,7 +266,9 @@ async def update_leave_status(
 
     update_data = LeaveRequestUpdate(
         status=status_update.status,
-        rejection_reason=status_update.rejection_reason
+        approved_reason=status_update.approved_reason if status_update.status == "Approved" else None,
+        is_show=bool(status_update.is_show) if status_update.status == "Approved" else False,
+        rejection_reason=status_update.rejection_reason if status_update.status == "Rejected" else None,
     )
     data, error = await LeaveRequestService.update(leave_request_id, update_data)
     if error:
@@ -285,6 +299,8 @@ async def update_leave_status(
             )
             if normalized_status == "rejected" and status_update.rejection_reason:
                 notif_body += f" Reason: {status_update.rejection_reason}"
+            elif normalized_status == "approved" and status_update.approved_reason and status_update.is_show:
+                notif_body += f" Notes: {status_update.approved_reason}"
 
             NotificationHelper.trigger_employee_notification(
                 employee_id=str(data.get("employee_id", "")) or None,
