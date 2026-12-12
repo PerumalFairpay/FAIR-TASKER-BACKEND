@@ -618,9 +618,23 @@ class EmployeeService:
                             }}
                         )
 
+            # Resolve role name from role_id so both stay in sync
+            if "role_id" in update_data and update_data["role_id"] and ObjectId.is_valid(str(update_data["role_id"])):
+                from app.database import roles_collection
+                role_doc = await roles_collection.find_one({
+                    "_id": ObjectId(str(update_data["role_id"])),
+                    "is_deleted": {"$ne": True}
+                })
+                if role_doc:
+                    update_data["role"] = str(role_doc.get("name", "")).lower()
+                    await employees_collection.update_one(
+                        {"_id": ObjectId(employee_id)},
+                        {"$set": {"role": update_data["role"]}}
+                    )
+
             # Sync user update
             user_update = {}
-            for field in ["email", "name", "mobile", "address", "role", "biometric_id", "employee_no_id"]:
+            for field in ["email", "name", "mobile", "address", "role", "role_id", "biometric_id", "employee_no_id"]:
                 if field in update_data:
                     user_update[field] = update_data[field]
 
