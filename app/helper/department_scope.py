@@ -31,3 +31,26 @@ def can_access_department(current_user: dict, department_id: Optional[str]) -> b
     if not department_id:
         return False
     return str(department_id) in accessible
+
+
+async def filter_records_by_managed_departments(
+    current_user: dict,
+    records: list,
+    employee_id_key: str = "employee_id",
+) -> list:
+    """Filter a list of records to only employees in current_user's managed departments."""
+    accessible_dept_ids = get_accessible_department_ids(current_user)
+    if accessible_dept_ids is None:
+        return records
+
+    from app.database import employees_collection
+    dept_emps = await employees_collection.find(
+        {"department_id": {"$in": accessible_dept_ids}, "is_deleted": {"$ne": True}},
+        {"_id": 1},
+    ).to_list(length=None)
+    allowed_emp_ids = {str(e["_id"]) for e in dept_emps}
+
+    return [
+        r for r in records
+        if str(r.get(employee_id_key, "")) in allowed_emp_ids
+    ]

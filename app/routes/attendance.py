@@ -14,6 +14,7 @@ from app.models import (
     OvertimeSessionPayload,
 )
 from app.auth import verify_token, get_current_user
+from app.helper.department_scope import filter_records_by_managed_departments
 from app.services.api.attendance import AttendanceService
 from app.services.api.employee import EmployeeService
 from app.services.notification_helper import NotificationHelper
@@ -206,6 +207,7 @@ async def get_all_attendance(
     employee_id: Optional[str] = None,
     status: Optional[str] = None,
     department: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     result, error = await AttendanceService.list(
         month=month,
@@ -216,9 +218,13 @@ async def get_all_attendance(
     if error:
         return error_response(message=f"Server Error: {error}", status_code=500)
 
+    records = await filter_records_by_managed_departments(
+        current_user, (result or {}).get("data", [])
+    )
+
     return success_response(
         message="Attendance records fetched",
-        data=(result or {}).get("data", [])
+        data=records
     )
 
 
