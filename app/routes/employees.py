@@ -189,10 +189,24 @@ async def get_employees(
 
 
 @router.get("/summary")
-async def get_employees_summary():
+async def get_employees_summary(current_user: dict = Depends(get_current_user)):
     data, error = await EmployeeService.get_summary()
     if error:
         return error_response(message=f"Failed to fetch employees summary: {error}", status_code=500)
+
+    accessible_dept_ids = get_accessible_department_ids(current_user)
+    if accessible_dept_ids is not None and isinstance(data, dict):
+        allowed = set(accessible_dept_ids)
+        data = {
+            dept: [
+                emp for emp in emps
+                if str(emp.get("department_id", "")) in allowed
+                or str(emp.get("designation_id", "")) in allowed
+            ]
+            for dept, emps in data.items()
+        }
+        data = {dept: emps for dept, emps in data.items() if emps}
+
     return success_response(
         message="Employees summary fetched successfully",
         data=data
