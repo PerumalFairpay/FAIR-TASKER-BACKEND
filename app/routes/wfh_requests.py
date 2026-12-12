@@ -7,6 +7,7 @@ from app.services.wfh_email_service import send_wfh_application_email, send_wfh_
 from app.services.notification_helper import NotificationHelper
 from app.helper.response_helper import success_response, error_response
 from app.auth import verify_token, get_current_user
+from app.helper.department_scope import filter_records_by_managed_departments
 from app.utils import normalize
 
 router = APIRouter(
@@ -95,12 +96,16 @@ async def get_wfh_requests(
     if error:
         return error_response(message=error, status_code=500)
 
+    records = normalize(result.get("data", []))
+    if user_role != "employee":
+        records = await filter_records_by_managed_departments(current_user, records)
+
     return JSONResponse(
         status_code=200,
         content={
             "success": True,
             "message": "WFH requests retrieved successfully",
-            "data": normalize(result.get("data", [])),
+            "data": records,
             "meta": normalize(result.get("meta", {})),
             "metrics": normalize(result.get("metrics", {}))
         }
