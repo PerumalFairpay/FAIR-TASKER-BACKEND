@@ -165,9 +165,10 @@ async def get_leave_requests(
             "limit": total_items
         }
 
-    # If employee, attach their leave balances inside meta as well
-    if user_role == "employee" and target_emp_id:
-        balances = await LeaveRequestService.get_employee_leave_balances(target_emp_id)
+    # Attach leave balances for non-admin users (employees and managers)
+    balance_emp_id = target_emp_id or current_user.get("employee_id")
+    if user_role != "admin" and balance_emp_id:
+        balances = await LeaveRequestService.get_employee_leave_balances(balance_emp_id)
         meta["balances"] = balances
 
     return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
