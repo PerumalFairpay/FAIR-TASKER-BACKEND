@@ -45,7 +45,13 @@ async def filter_records_by_managed_departments(
 
     from app.database import employees_collection
     dept_emps = await employees_collection.find(
-        {"department_id": {"$in": accessible_dept_ids}, "is_deleted": {"$ne": True}},
+        {
+            "$or": [
+                {"department_id": {"$in": accessible_dept_ids}},
+                {"designation_id": {"$in": accessible_dept_ids}},
+            ],
+            "is_deleted": {"$ne": True},
+        },
         {"_id": 1},
     ).to_list(length=None)
     allowed_emp_ids = {str(e["_id"]) for e in dept_emps}
