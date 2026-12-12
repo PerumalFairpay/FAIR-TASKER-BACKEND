@@ -164,9 +164,10 @@ async def get_leave_requests(
             "limit": total_items
         }
 
-    for item in data or []:
-        if not item.get("is_show"):
-            item.pop("approved_reason", None)
+    if user_role == "employee":
+        for item in data or []:
+            if not item.get("is_show"):
+                item.pop("approved_reason", None)
 
     # If employee, attach their leave balances inside meta as well
     if user_role == "employee":
@@ -187,7 +188,8 @@ async def get_leave_request(
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
 
-    if data and not data.get("is_show"):
+    user_role = (current_user.get("role") or "").lower()
+    if user_role == "employee" and data and not data.get("is_show"):
         data.pop("approved_reason", None)
 
     return success_response(message="Leave request fetched successfully", data=data)
