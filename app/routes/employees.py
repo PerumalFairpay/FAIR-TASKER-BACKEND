@@ -243,6 +243,7 @@ async def get_employee(employee_id: str, current_user: dict = Depends(get_curren
 @router.put("/update/{employee_id}")
 async def update_employee(
     employee_id: str,
+    current_user: dict = Depends(get_current_user),
     first_name: Optional[str] = Form(None),
     last_name: Optional[str] = Form(None),
     name: Optional[str] = Form(None),
@@ -293,6 +294,8 @@ async def update_employee(
     weekly_off: Optional[str] = Form(None),
     lop_rule_01: Optional[bool] = Form(None),
 ):
+    if get_accessible_department_ids(current_user) is not None and str(employee_id) == str(current_user.get("employee_id", "")):
+        return error_response(message="You cannot update your own employee details.", status_code=403)
     profile_pic_path = None
     if profile_picture:
         uploaded = await file_handler.upload_file(profile_picture, subfolder="employees")
