@@ -6,6 +6,7 @@ from app.helper.response_helper import success_response, error_response
 from app.helper.file_handler import file_handler
 from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
+from app.helper.department_scope import filter_records_by_managed_departments, get_current_user
 
 router = APIRouter(prefix="/tasks", tags=["tasks"], dependencies=[Depends(verify_token)])
 
@@ -89,7 +90,8 @@ async def get_tasks(
     start_date: Optional[str] = None,
     date: Optional[str] = None,
     status: Optional[str] = None,
-    priority: Optional[str] = None
+    priority: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     data, error = await TaskService.list(
         project_id=project_id,
@@ -101,6 +103,10 @@ async def get_tasks(
     )
     if error:
         return error_response(message=f"Failed to fetch tasks: {error}", status_code=500)
+    if not assigned_to:
+        data = await filter_records_by_managed_departments(
+            current_user, data or [], employee_id_key="assigned_to"
+        )
     return success_response(message="Tasks fetched successfully", data=data)
 
 
