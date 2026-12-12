@@ -61,6 +61,7 @@ class EmployeeBase(BaseModel):
     department: Optional[str] = None
     designation: Optional[str] = None
     role: Optional[str] = None
+    role_id: Optional[str] = None
     status: Optional[str] = "Active"
     shift_id: Optional[str] = None
     is_deleted: bool = False
@@ -111,6 +112,7 @@ class EmployeeUpdate(BaseModel):
     department: Optional[str] = None
     designation: Optional[str] = None
     role: Optional[str] = None
+    role_id: Optional[str] = None
     status: Optional[str] = None
     shift_id: Optional[str] = None
     date_of_joining: Optional[str] = None

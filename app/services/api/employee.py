@@ -79,6 +79,22 @@ class EmployeeService:
             else:
                 emp["designation_details"] = None
 
+        role_ids = {
+            ObjectId(str(emp["role_id"]))
+            for emp in employees
+            if emp.get("role_id") and ObjectId.is_valid(str(emp["role_id"]))
+        }
+        role_map = {}
+        if role_ids:
+            from app.database import roles_collection
+            role_docs = await roles_collection.find(
+                {"_id": {"$in": list(role_ids)}, "is_deleted": {"$ne": True}}
+            ).to_list(length=None)
+            role_map = {str(r["_id"]): normalize(r) for r in role_docs}
+        for emp in employees:
+            r_id = str(emp.get("role_id") or "")
+            emp["role_details"] = role_map.get(r_id)
+
     @staticmethod
     async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
         try:
@@ -499,6 +515,7 @@ class EmployeeService:
             norm_emp = normalize(employee)
             norm_emp.pop("hashed_password", None)
             norm_emp.pop("password", None)
+            await EmployeeService._populate_dept_names([norm_emp])
 
             docs = await employee_documents_collection.find({"employee_id": employee_id, "is_deleted": {"$ne": True}}).to_list(length=None)
             norm_emp["documents"] = [normalize(d) for d in docs]
