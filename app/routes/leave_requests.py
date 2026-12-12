@@ -257,6 +257,8 @@ async def update_leave_status(
         existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
         if fetch_err or not existing_leave:
             return error_response(message=fetch_err or "Leave request not found", status_code=404)
+        if str(existing_leave.get("employee_id", "")) == str(current_user.get("employee_id", "")):
+            return error_response(message="You cannot approve or reject your own leave request.", status_code=403)
         emp_dept_id = (existing_leave.get("employee_details") or {}).get("department_id")
         if not can_access_department(current_user, emp_dept_id):
             return error_response(message="You can only manage leave requests for your assigned departments.", status_code=403)
