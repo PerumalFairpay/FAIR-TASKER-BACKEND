@@ -9,7 +9,7 @@ from app.helper.file_handler import save_upload_file
 from app.services.leave_email_service import send_leave_application_email, send_leave_status_email
 from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
-from app.helper.department_scope import can_access_department, get_accessible_department_ids
+from app.helper.department_scope import can_access_department, get_accessible_department_ids, filter_records_by_managed_departments
 from app.utils import get_company_now
 
 router = APIRouter(prefix="/leave-requests", tags=["leave-requests"], dependencies=[Depends(verify_token)])
@@ -143,6 +143,9 @@ async def get_leave_requests(
     )
     if error:
         return error_response(message=f"Failed to fetch leave requests: {error}", status_code=500)
+
+    if user_role != "employee":
+        data = await filter_records_by_managed_departments(current_user, data or [])
 
     # Compute pagination meta
     meta: dict = {}

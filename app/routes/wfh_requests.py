@@ -7,7 +7,7 @@ from app.services.wfh_email_service import send_wfh_application_email, send_wfh_
 from app.services.notification_helper import NotificationHelper
 from app.helper.response_helper import success_response, error_response
 from app.auth import verify_token, get_current_user
-from app.helper.department_scope import filter_records_by_managed_departments
+from app.helper.department_scope import filter_records_by_managed_departments, get_accessible_department_ids, can_access_department
 from app.utils import normalize
 
 router = APIRouter(
@@ -149,6 +149,24 @@ async def update_wfh_status(
 
     if not is_admin_or_hr and not has_approval_perm:
         return error_response(message="Only administrators or authorized managers can approve or reject WFH requests.", status_code=403)
+
+    if get_accessible_department_ids(current_user) is not None:
+        from app.database import wfh_requests_collection, employees_collection
+        from bson import ObjectId
+
+        if not ObjectId.is_valid(wfh_id):
+            return error_response(message="Invalid WFH request ID", status_code=400)
+        wfh_doc = await wfh_requests_collection.find_one({"_id": ObjectId(wfh_id), "is_deleted": {"$ne": True}})
+        if not wfh_doc:
+            return error_response(message="WFH request not found", status_code=404)
+        if str(wfh_doc.get("employee_id", "")) == str(current_user.get("employee_id", "")):
+            return error_response(message="You cannot approve or reject your own WFH request.", status_code=403)
+        emp_doc = await employees_collection.find_one({"_id": ObjectId(str(wfh_doc.get("employee_id", ""))), "is_deleted": {"$ne": True}})
+        if not emp_doc or not (
+            can_access_department(current_user, emp_doc.get("department_id"))
+            or can_access_department(current_user, emp_doc.get("designation_id"))
+        ):
+            return error_response(message="You can only manage WFH requests for your assigned departments.", status_code=403)
 
     reviewer_name = current_user.get("name") or current_user.get("email") or str(current_user.get("_id"))
     data, error = await WFHRequestService.update_status(
