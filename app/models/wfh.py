@@ -9,6 +9,8 @@ class WFHRequestBase(BaseModel):
     request_type: str = Field("Temporary", description="Type of WFH request: 'Temporary' or 'Permanent'", example="Temporary")
     reason: str = Field(..., description="Reason for requesting Work From Home", example="Home renovation and attending personal deliveries")
     status: str = Field("Pending", description="Current request status: 'Pending', 'Approved', or 'Rejected'", example="Pending")
+    approved_reason: Optional[str] = Field(None, description="Notes provided by admin if request is approved", example=None)
+    is_show: bool = Field(False, description="Whether approved notes are visible to the employee", example=False)
     rejection_reason: Optional[str] = Field(None, description="Reason provided by admin if request is rejected", example=None)
     reviewed_by: Optional[str] = Field(None, description="Name or identifier of the reviewer/admin", example="Admin User")
     reviewed_at: Optional[str] = Field(None, description="UTC ISO timestamp of review", example="2026-11-23T07:15:00.000000")
@@ -30,6 +32,8 @@ class WFHRequestUpdate(BaseModel):
 
 class WFHRequestStatusUpdate(BaseModel):
     status: str = Field(..., description="Review decision: 'Approved' or 'Rejected'", example="Approved")
+    approved_reason: Optional[str] = Field(None, description="Optional notes if status is 'Approved'", example="Approved for remote work")
+    is_show: Optional[bool] = Field(False, description="Whether approved notes should be shown to the employee", example=False)
     rejection_reason: Optional[str] = Field(None, description="Mandatory/optional reason if status is 'Rejected'", example="Team is required to work from office on selected days")
 
 class WFHRequestResponse(WFHRequestBase):

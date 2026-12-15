@@ -61,6 +61,8 @@ class LeaveRequestBase(BaseModel):
     attachment: Optional[str] = None
     file_type: Optional[str] = None
     status: str = "Pending"
+    approved_reason: Optional[str] = None
+    is_show: bool = False
     rejection_reason: Optional[str] = None
     is_compensated: bool = False
 
@@ -83,11 +85,15 @@ class LeaveRequestUpdate(BaseModel):
     attachment: Optional[str] = None
     file_type: Optional[str] = None
     status: Optional[str] = None
+    approved_reason: Optional[str] = None
+    is_show: Optional[bool] = None
     rejection_reason: Optional[str] = None
     is_compensated: Optional[bool] = None
 
 class LeaveRequestStatusUpdate(BaseModel):
     status: str
+    approved_reason: Optional[str] = None
+    is_show: Optional[bool] = False
     rejection_reason: Optional[str] = None
 
 class LeaveRequestResponse(LeaveRequestBase):

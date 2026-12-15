@@ -96,7 +96,14 @@ async def get_wfh_requests(
     if error:
         return error_response(message=error, status_code=500)
 
-    records = normalize(result.get("data", []))
+    items = result.get("data", [])
+
+    if user_role == "employee":
+        for item in items:
+            if not item.get("is_show"):
+                item.pop("approved_reason", None)
+
+    records = normalize(items)
     if user_role != "employee":
         records = await filter_records_by_managed_departments(current_user, records)
 
@@ -125,6 +132,11 @@ async def get_wfh_request_by_id(
     if error:
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
+
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    if user_role == "employee" and data and not data.get("is_show"):
+        data.pop("approved_reason", None)
 
     return success_response(message="WFH request details retrieved successfully", data=data)
 
@@ -202,6 +214,8 @@ async def update_wfh_status(
         )
         if normalized_status == "rejected" and status_update.rejection_reason:
             notif_body += f" Reason: {status_update.rejection_reason}"
+        elif normalized_status == "approved" and status_update.approved_reason and status_update.is_show:
+            notif_body += f" Notes: {status_update.approved_reason}"
 
         NotificationHelper.trigger_employee_notification(
             employee_id=str((data or {}).get("employee_id", "")) or None,
