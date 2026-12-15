@@ -64,18 +64,38 @@ class DashboardService:
 
             _, upcoming_holidays = await DashboardService._get_holidays(today_str)
 
-            # 1. Today's Attendance Metrics (matching /attendance/metrics `today` structure)
+            # 1. Attendance Metrics (Today, This Month, This Year)
             _, _, att_emp_map, active_headcount = await AttendanceService._resolve_scope_employees()
-            raw_today_attendance = await attendance_collection.find(
-                {"date": today_str, "is_deleted": {"$ne": True}}
+            month_start_str = company_now.replace(day=1).strftime("%Y-%m-%d")
+            year_start_str = company_now.replace(month=1, day=1).strftime("%Y-%m-%d")
+
+            raw_year_attendance = await attendance_collection.find(
+                {"date": {"$gte": year_start_str, "$lte": today_str}, "is_deleted": {"$ne": True}}
             ).to_list(length=None)
-            scoped_today_attendance = [
-                r for r in raw_today_attendance if str(r.get("employee_id") or "") in att_emp_map
+            scoped_year_attendance = [
+                r for r in raw_year_attendance if str(r.get("employee_id") or "") in att_emp_map
             ]
+            scoped_month_attendance = [
+                r for r in scoped_year_attendance if (r.get("date") or "") >= month_start_str
+            ]
+            scoped_today_attendance = [
+                r for r in scoped_month_attendance if r.get("date") == today_str
+            ]
+
             today_metrics = AttendanceService._summarize_attendance_records(
                 scoped_today_attendance, active_headcount, is_today=True
             )
             today_metrics["date"] = today_str
+
+            month_metrics = AttendanceService._summarize_attendance_records(
+                scoped_month_attendance, active_headcount, is_today=False
+            )
+            month_metrics["date"] = company_now.strftime("%Y-%m")
+
+            year_metrics = AttendanceService._summarize_attendance_records(
+                scoped_year_attendance, active_headcount, is_today=False
+            )
+            year_metrics["date"] = company_now.strftime("%Y")
 
             # Load employees for request details and birthdays
             employees_raw = await employees_collection.find({"is_deleted": {"$ne": True}}).limit(1000).to_list(length=1000)
@@ -292,6 +312,8 @@ class DashboardService:
             data = {
                 "type": "admin",
                 "today": today_metrics,
+                "month": month_metrics,
+                "year": year_metrics,
                 "leave_requests": leave_requests_summary,
                 "wfh_requests": wfh_requests_summary,
                 "tickets": tickets_summary,
