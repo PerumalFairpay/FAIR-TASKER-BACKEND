@@ -12,14 +12,16 @@ AttachmentType = Literal["resume", "cover_letter", "portfolio", "other"]
 class JobPostingBase(BaseModel):
     title: str = Field(..., min_length=2, max_length=200)
     department_id: Optional[str] = None
-    department_name: Optional[str] = None
-    location: str = Field(..., min_length=2, max_length=150)
+    designation_id: Optional[str] = None
+    shift_id: Optional[str] = None
+    work_mode: Optional[str] = None
+    location: Optional[str] = None
     employment_type: EmploymentType = "full_time"
     experience_level: Optional[str] = None
     salary_range: Optional[str] = None
     description: str = Field(..., min_length=10)
+    qualification: Optional[str] = None
     requirements: List[str] = Field(default_factory=list)
-    responsibilities: List[str] = Field(default_factory=list)
     closing_date: Optional[datetime] = None
 
 
@@ -30,14 +32,16 @@ class JobPostingCreate(JobPostingBase):
 class JobPostingUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=2, max_length=200)
     department_id: Optional[str] = None
-    department_name: Optional[str] = None
-    location: Optional[str] = Field(None, min_length=2, max_length=150)
+    designation_id: Optional[str] = None
+    shift_id: Optional[str] = None
+    work_mode: Optional[str] = None
+    location: Optional[str] = None
     employment_type: Optional[EmploymentType] = None
     experience_level: Optional[str] = None
     salary_range: Optional[str] = None
     description: Optional[str] = Field(None, min_length=10)
+    qualification: Optional[str] = None
     requirements: Optional[List[str]] = None
-    responsibilities: Optional[List[str]] = None
     closing_date: Optional[datetime] = None
 
 

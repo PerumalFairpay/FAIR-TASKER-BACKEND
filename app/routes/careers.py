@@ -7,6 +7,7 @@ from app.database import (
     job_postings_collection,
     job_applications_collection,
     career_attachments_collection,
+    departments_collection,
 )
 from app.helper.response_helper import success_response, error_response
 from app.models.career import (
@@ -36,6 +37,32 @@ def _parse_object_id(id_str: str) -> Optional[ObjectId]:
         return None
 
 
+async def _enrich_job_posting(doc: dict) -> dict:
+    """Attach department_details and designation_details to a job posting."""
+    item = _serialize_doc(doc)
+    dept_id = item.get("department_id")
+    desig_id = item.get("designation_id")
+
+    item["department_details"] = None
+    item["designation_details"] = None
+
+    if dept_id:
+        dept_oid = _parse_object_id(dept_id)
+        if dept_oid:
+            dept = await departments_collection.find_one({"_id": dept_oid})
+            if dept:
+                item["department_details"] = _serialize_doc(dept)
+
+    if desig_id:
+        desig_oid = _parse_object_id(desig_id)
+        if desig_oid:
+            desig = await departments_collection.find_one({"_id": desig_oid})
+            if desig:
+                item["designation_details"] = _serialize_doc(desig)
+
+    return item
+
+
 # ---------------------------------------------------------------------------
 # Public / Candidate Endpoints
 # ---------------------------------------------------------------------------
@@ -63,7 +90,7 @@ async def list_open_jobs(
         ]
 
     cursor = job_postings_collection.find(query).sort("created_at", -1).skip(skip).limit(limit)
-    jobs = [_serialize_doc(doc) async for doc in cursor]
+    jobs = [await _enrich_job_posting(doc) async for doc in cursor]
     total = await job_postings_collection.count_documents(query)
     return success_response(data={"items": jobs, "total": total}, message="Open jobs fetched successfully")
 
@@ -78,7 +105,7 @@ async def get_open_job(job_id: str):
     if not job:
         return error_response(message="Job posting not found", status_code=404)
 
-    return success_response(data=_serialize_doc(job), message="Job posting fetched successfully")
+    return success_response(data=await _enrich_job_posting(job), message="Job posting fetched successfully")
 
 
 @router.post("/jobs/{job_id}/apply", summary="Submit Job Application", status_code=201)
@@ -174,7 +201,7 @@ async def list_all_jobs(
     cursor = job_postings_collection.find(query).sort("created_at", -1).skip(skip).limit(limit)
     jobs = []
     async for doc in cursor:
-        item = _serialize_doc(doc)
+        item = await _enrich_job_posting(doc)
         item["application_count"] = await job_applications_collection.count_documents({"job_id": item["id"]})
         jobs.append(item)
 
@@ -195,7 +222,7 @@ async def create_job_posting(
 
     res = await job_postings_collection.insert_one(doc)
     doc["_id"] = res.inserted_id
-    return success_response(data=_serialize_doc(doc), message="Job posting created successfully", status_code=201)
+    return success_response(data=await _enrich_job_posting(doc), message="Job posting created successfully", status_code=201)
 
 
 @router.put("/jobs/{job_id}", summary="Update Job Posting")
@@ -221,7 +248,7 @@ async def update_job_posting(
     if not res:
         return error_response(message="Job posting not found", status_code=404)
 
-    return success_response(data=_serialize_doc(res), message="Job posting updated successfully")
+    return success_response(data=await _enrich_job_posting(res), message="Job posting updated successfully")
 
 
 @router.patch("/jobs/{job_id}/status", summary="Update Job Posting Status")
@@ -242,7 +269,7 @@ async def update_job_status(
     if not res:
         return error_response(message="Job posting not found", status_code=404)
 
-    return success_response(data=_serialize_doc(res), message="Job status updated successfully")
+    return success_response(data=await _enrich_job_posting(res), message="Job status updated successfully")
 
 
 @router.delete("/jobs/{job_id}", summary="Delete Job Posting")
