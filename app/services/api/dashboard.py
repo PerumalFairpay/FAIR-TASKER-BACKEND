@@ -102,9 +102,15 @@ class DashboardService:
                 if l.get("status") == "Approved"
                 and str(l.get("start_date") or "") <= today_str <= str(l.get("end_date") or "")
             ])
+            leave_type_counts: Dict[str, int] = {}
+            for l in pending_leaves:
+                lt_name = (lt_map.get(str(l.get("leave_type_id") or "")) or {}).get("name") or "Other"
+                leave_type_counts[lt_name] = leave_type_counts.get(lt_name, 0) + 1
+
             leave_requests_summary = {
                 "pending_count": len(pending_leaves),
                 "approved_today": approved_leaves_today,
+                "leave_type_counts": leave_type_counts,
                 "requests": [
                     {
                         "id": str(l.get("id") or ""),
@@ -198,7 +204,81 @@ class DashboardService:
                     except Exception:
                         pass
 
-            # 6. Upcoming Holidays
+            # 6. HR Alerts (Probation Ending, Upcoming Exits, Work Anniversaries)
+            probation_ending = []
+            upcoming_exits = []
+            work_anniversaries = []
+            for e in employees:
+                conf_date = e.get("confirmation_date")
+                if conf_date and e.get("status") == "Active":
+                    try:
+                        conf_dt = datetime.strptime(str(conf_date)[:10], "%Y-%m-%d")
+                        days_remaining = (conf_dt - today_start_dt).days
+                        if 0 <= days_remaining <= 30:
+                            probation_ending.append({
+                                "id": str(e.get("id") or ""),
+                                "name": e.get("name"),
+                                "department": e.get("department"),
+                                "designation": e.get("designation"),
+                                "confirmation_date": str(conf_date)[:10],
+                                "days_remaining": days_remaining,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+                last_day = e.get("last_working_day")
+                if last_day or e.get("status") == "Notice Period":
+                    try:
+                        days_remaining = (
+                            (datetime.strptime(str(last_day)[:10], "%Y-%m-%d") - today_start_dt).days
+                            if last_day
+                            else None
+                        )
+                        if days_remaining is None or 0 <= days_remaining <= 30:
+                            upcoming_exits.append({
+                                "id": str(e.get("id") or ""),
+                                "name": e.get("name"),
+                                "department": e.get("department"),
+                                "designation": e.get("designation"),
+                                "resignation_date": e.get("resignation_date"),
+                                "last_working_day": str(last_day)[:10] if last_day else None,
+                                "days_remaining": days_remaining,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+                doj_str = e.get("date_of_joining")
+                if doj_str:
+                    try:
+                        doj = datetime.strptime(str(doj_str)[:10], "%Y-%m-%d")
+                        this_year_anniv = doj.replace(year=now_utc.year)
+                        if this_year_anniv < today_start_dt:
+                            this_year_anniv = doj.replace(year=now_utc.year + 1)
+                        days_until = (this_year_anniv - today_start_dt).days
+                        years_completed = this_year_anniv.year - doj.year
+                        if 0 <= days_until <= 30 and years_completed >= 1:
+                            work_anniversaries.append({
+                                "name": e.get("name"),
+                                "date": this_year_anniv.strftime("%Y-%m-%d"),
+                                "days_until": days_until,
+                                "years_completed": years_completed,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+            alerts_summary = {
+                "probation_ending": sorted(probation_ending, key=lambda x: x["days_remaining"]),
+                "upcoming_exits": sorted(
+                    upcoming_exits,
+                    key=lambda x: x["days_remaining"] if x["days_remaining"] is not None else 999,
+                ),
+                "work_anniversaries": sorted(work_anniversaries, key=lambda x: x["days_until"]),
+            }
+
+            # 7. Upcoming Holidays
             upcoming_holidays_list = [
                 {
                     "name": h.get("name"),
@@ -215,6 +295,7 @@ class DashboardService:
                 "leave_requests": leave_requests_summary,
                 "wfh_requests": wfh_requests_summary,
                 "tickets": tickets_summary,
+                "alerts": alerts_summary,
                 "birthdays": sorted(birthdays, key=lambda x: x["days_until"]),
                 "upcoming_holidays": upcoming_holidays_list,
                 "blogs": await DashboardService._get_latest_blogs(1),
