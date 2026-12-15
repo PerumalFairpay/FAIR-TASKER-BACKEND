@@ -45,4 +45,18 @@ from .goal import (
     GoalCheckinResponse,
     GoalResponse,
 )
+from .career import (
+    JobPostingBase,
+    JobPostingCreate,
+    JobPostingUpdate,
+    JobPostingStatusUpdate,
+    JobPostingResponse,
+    CareerAttachmentBase,
+    CareerAttachmentResponse,
+    JobApplicationBase,
+    JobApplicationCreate,
+    JobApplicationStatusUpdate,
+    JobApplicationResponse,
+)
+
 
