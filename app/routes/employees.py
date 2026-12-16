@@ -35,7 +35,7 @@ async def create_employee(
     department: Optional[str] = Form(None),
     designation: Optional[str] = Form(None),
     role: Optional[str] = Form(None),
-    role_id: Optional[str] = Form(None),
+    role_id: str = Form(...),
     status: Optional[str] = Form("Active"),
     date_of_joining: Optional[str] = Form(None),
     confirmation_date: Optional[str] = Form(None),
