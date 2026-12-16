@@ -608,15 +608,6 @@ class LeaveRequestService:
             if attachment_path:
                 update_data["attachment"] = attachment_path
 
-            # Date checks
-            if "start_date" in update_data:
-                try:
-                    start_dt = datetime.strptime(update_data["start_date"], "%Y-%m-%d").date()
-                except ValueError:
-                    start_dt = datetime.fromisoformat(update_data["start_date"]).date()
-                if start_dt < (await get_company_now()).date():
-                    return None, "Cannot set start date to a past date."
-
             if "start_date" in update_data or "end_date" in update_data:
                 new_start = update_data.get("start_date") or old_req.get("start_date")
                 new_end = update_data.get("end_date") or old_req.get("end_date")
