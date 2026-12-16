@@ -423,43 +423,42 @@ class LeaveRequestService:
             leave_request_data["total_days"] = calculated_days
             requested_days = calculated_days
 
-            if requested_code != "LOP":
-                balances = await LeaveRequestService.get_employee_leave_balances(leave_request.employee_id)
-                balance_info = next((b for b in balances if b["code"] == requested_code), None)
+            balances = await LeaveRequestService.get_employee_leave_balances(leave_request.employee_id)
+            balance_info = next((b for b in balances if b["code"] == requested_code), None)
 
-                if not balance_info:
-                    return None, f"Eligibility not met for {requested_type.get('name')}."
+            if not balance_info:
+                return None, f"Eligibility not met for {requested_type.get('name')}."
 
-                if requested_code == "PER":
-                    if balance_info["available"] < 1:
-                        return None, (
-                            f"Monthly limit for {requested_type.get('name')} reached. "
-                            f"Allowed: {balance_info['monthly_allowed']}, Used: {balance_info['used']}."
-                        )
+            if requested_code == "PER":
+                if balance_info["available"] < 1:
+                    return None, (
+                        f"Monthly limit for {requested_type.get('name')} reached. "
+                        f"Allowed: {balance_info['monthly_allowed']}, Used: {balance_info['used']}."
+                    )
 
-                    allowed_hrs = float(requested_type.get("allowed_hours") or 0.0)
-                    if allowed_hrs > 0 and leave_request.start_time and leave_request.end_time:
-                        try:
-                            # Support formats like "HH:MM", "HH:MM:SS", "hh:mm AM/PM"
-                            time_fmt = "%I:%M %p" if ("AM" in leave_request.start_time.upper() or "PM" in leave_request.start_time.upper()) else "%H:%M"
-                            t1 = datetime.strptime(leave_request.start_time.strip(), time_fmt)
-                            end_time_fmt = "%I:%M %p" if ("AM" in leave_request.end_time.upper() or "PM" in leave_request.end_time.upper()) else "%H:%M"
-                            t2 = datetime.strptime(leave_request.end_time.strip(), end_time_fmt)
-                            diff_seconds = (t2 - t1).total_seconds()
-                            if diff_seconds <= 0:
-                                diff_seconds += 24 * 3600  # Crossed midnight
-                            diff_hours = diff_seconds / 3600.0
+                allowed_hrs = float(requested_type.get("allowed_hours") or 0.0)
+                if allowed_hrs > 0 and leave_request.start_time and leave_request.end_time:
+                    try:
+                        # Support formats like "HH:MM", "HH:MM:SS", "hh:mm AM/PM"
+                        time_fmt = "%I:%M %p" if ("AM" in leave_request.start_time.upper() or "PM" in leave_request.start_time.upper()) else "%H:%M"
+                        t1 = datetime.strptime(leave_request.start_time.strip(), time_fmt)
+                        end_time_fmt = "%I:%M %p" if ("AM" in leave_request.end_time.upper() or "PM" in leave_request.end_time.upper()) else "%H:%M"
+                        t2 = datetime.strptime(leave_request.end_time.strip(), end_time_fmt)
+                        diff_seconds = (t2 - t1).total_seconds()
+                        if diff_seconds <= 0:
+                            diff_seconds += 24 * 3600  # Crossed midnight
+                        diff_hours = diff_seconds / 3600.0
 
-                            if diff_hours > allowed_hrs:
-                                return None, f"Permission cannot exceed {allowed_hrs} hours. Requested duration: {diff_hours:.1f} hours."
-                        except Exception as te:
-                            traceback.print_exc()
-                else:
-                    if balance_info["available"] < requested_days:
-                        return None, (
-                            f"Insufficient leave balance. Available: {balance_info['available']} days, "
-                            f"Requested: {requested_days} days. Please select Loss of Pay (LOP) if you wish to proceed."
-                        )
+                        if diff_hours > allowed_hrs:
+                            return None, f"Permission cannot exceed {allowed_hrs} hours. Requested duration: {diff_hours:.1f} hours."
+                    except Exception as te:
+                        traceback.print_exc()
+            else:
+                if balance_info["available"] < requested_days:
+                    return None, (
+                        f"Insufficient leave balance. Available: {balance_info['available']} days, "
+                        f"Requested: {requested_days} days. Please select Loss of Pay (LOP) if you wish to proceed."
+                    )
 
             if attachment_path:
                 leave_request_data["attachment"] = attachment_path
