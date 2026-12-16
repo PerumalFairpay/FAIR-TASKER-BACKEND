@@ -17,6 +17,8 @@ class LeaveTypeBase(BaseModel):
     min_service_days: int = 0
     notice_period_days: int = 0
     allow_adjacent_to_holiday: bool = True
+    tracking_unit: str = "days"
+    requires_compensation: bool = False
 
 class LeaveTypeCreate(LeaveTypeBase):
     pass
@@ -36,6 +38,8 @@ class LeaveTypeUpdate(BaseModel):
     min_service_days: Optional[int] = None
     notice_period_days: Optional[int] = None
     allow_adjacent_to_holiday: Optional[bool] = None
+    tracking_unit: Optional[str] = None
+    requires_compensation: Optional[bool] = None
 
 class LeaveTypeResponse(LeaveTypeBase):
     id: str

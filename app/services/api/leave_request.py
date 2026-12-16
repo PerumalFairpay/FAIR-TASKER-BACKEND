@@ -71,7 +71,7 @@ class LeaveRequestService:
                 code = lt.get("code")
                 base_allowed = lt.get("number_of_days", 0)
 
-                if code == "PER":
+                if lt.get("tracking_unit") == "count":
                     # Count instances, not days, for Permissions. Track monthly total.
                     used = sum([
                         1 for r in requests
@@ -108,7 +108,7 @@ class LeaveRequestService:
                     total_allowed = 0
 
                 available = max(0, total_allowed - used)
-                if code != "PER":
+                if lt.get("tracking_unit") != "count":
                     available = max(0, min(available, monthly_cap_remaining))
 
                 balances.append(
@@ -335,8 +335,8 @@ class LeaveRequestService:
             except ValueError:
                 return None, "Invalid date format. Use YYYY-MM-DD."
 
-            # Rule: Only one active permission allowed
-            if requested_code == "PER":
+            # Rule: Only one active uncompensated request allowed
+            if requested_type.get("requires_compensation"):
                 uncompensated_permission = await leave_requests_collection.find_one({
                     "employee_id": leave_request.employee_id,
                     "leave_type_id": str(requested_type["_id"]),
@@ -429,7 +429,7 @@ class LeaveRequestService:
             if not balance_info:
                 return None, f"Eligibility not met for {requested_type.get('name')}."
 
-            if requested_code == "PER":
+            if requested_type.get("tracking_unit") == "count":
                 if balance_info["available"] < 1:
                     return None, (
                         f"Monthly limit for {requested_type.get('name')} reached. "
