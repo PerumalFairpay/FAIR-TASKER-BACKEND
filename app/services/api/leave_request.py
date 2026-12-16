@@ -207,7 +207,10 @@ class LeaveRequestService:
 
             today = datetime.utcnow().strftime("%Y-%m-%d")
 
-            if start_date <= today <= end_date:
+            if start_date and end_date and start_date <= today:
+                sync_end = min(end_date, today)
+                start_dt = datetime.strptime(start_date[:10], "%Y-%m-%d")
+                end_dt = datetime.strptime(sync_end[:10], "%Y-%m-%d")
                 duration_type = leave_req.get("leave_duration_type")
 
                 leave_type_code = None
@@ -233,58 +236,63 @@ class LeaveRequestService:
                     return
 
                 emp_standard_id = str(employee.get("_id"))
-                existing = await attendance_collection.find_one({"employee_id": emp_standard_id, "date": today})
+                curr_dt = start_dt
+                while curr_dt <= end_dt:
+                    target_date = curr_dt.strftime("%Y-%m-%d")
+                    curr_dt += timedelta(days=1)
 
-                if not existing:
-                    if duration_type == "Permission":
-                        return
+                    existing = await attendance_collection.find_one({"employee_id": emp_standard_id, "date": target_date})
 
-                    await attendance_collection.insert_one(
-                        {
-                            "employee_id": emp_standard_id,
-                            "date": today,
-                            "status": "Leave",
-                            "attendance_status": attendance_status,
-                            "is_half_day": is_half_day,
-                            "leave_type_code": leave_type_code,
-                            "notes": reason,
-                            "clock_in": None,
-                            "clock_out": None,
-                            "total_work_hours": 0.0,
-                            "overtime_hours": 0.0,
-                            "device_type": "Auto Sync",
-                            "created_at": datetime.utcnow(),
-                        }
-                    )
-                else:
-                    current_status = existing.get("status")
-                    update_fields = {
-                        "device_type": "Auto Sync",
-                        "updated_at": datetime.utcnow()
-                    }
+                    if not existing:
+                        if duration_type == "Permission":
+                            continue
 
-                    if current_status == "Absent":
-                        if duration_type != "Permission":
-                            update_fields["status"] = "Leave"
-
-                    if duration_type == "Permission":
-                        update_fields["attendance_status"] = "Permission"
-                        update_fields["notes"] = f"Approved Permission: {reason}"
-                    elif duration_type == "Half Day":
-                        update_fields["is_half_day"] = True
-                        update_fields["attendance_status"] = "Half Day"
-                        update_fields["notes"] = f"Approved Half Day: {reason}"
+                        await attendance_collection.insert_one(
+                            {
+                                "employee_id": emp_standard_id,
+                                "date": target_date,
+                                "status": "Leave",
+                                "attendance_status": attendance_status,
+                                "is_half_day": is_half_day,
+                                "leave_type_code": leave_type_code,
+                                "notes": reason,
+                                "clock_in": None,
+                                "clock_out": None,
+                                "total_work_hours": 0.0,
+                                "overtime_hours": 0.0,
+                                "device_type": "Auto Sync",
+                                "created_at": datetime.utcnow(),
+                            }
+                        )
                     else:
-                        update_fields["status"] = "Leave"
-                        update_fields["attendance_status"] = attendance_status
-                        update_fields["is_half_day"] = False
-                        update_fields["leave_type_code"] = leave_type_code
-                        update_fields["notes"] = f"Approved Leave: {reason}"
+                        current_status = existing.get("status")
+                        update_fields = {
+                            "device_type": "Auto Sync",
+                            "updated_at": datetime.utcnow()
+                        }
 
-                    await attendance_collection.update_one(
-                        {"_id": existing["_id"]},
-                        {"$set": update_fields}
-                    )
+                        if current_status == "Absent":
+                            if duration_type != "Permission":
+                                update_fields["status"] = "Leave"
+
+                        if duration_type == "Permission":
+                            update_fields["attendance_status"] = "Permission"
+                            update_fields["notes"] = f"Approved Permission: {reason}"
+                        elif duration_type == "Half Day":
+                            update_fields["is_half_day"] = True
+                            update_fields["attendance_status"] = "Half Day"
+                            update_fields["notes"] = f"Approved Half Day: {reason}"
+                        else:
+                            update_fields["status"] = "Leave"
+                            update_fields["attendance_status"] = attendance_status
+                            update_fields["is_half_day"] = False
+                            update_fields["leave_type_code"] = leave_type_code
+                            update_fields["notes"] = f"Approved Leave: {reason}"
+
+                        await attendance_collection.update_one(
+                            {"_id": existing["_id"]},
+                            {"$set": update_fields}
+                        )
         except Exception as e:
             traceback.print_exc()
 
