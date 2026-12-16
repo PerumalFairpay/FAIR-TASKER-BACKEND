@@ -9,6 +9,7 @@ from app.database import (
     leave_types_collection,
     wfh_requests_collection,
     tickets_collection,
+    users_collection,
     projects_collection,
     tasks_collection,
     holidays_collection,
@@ -197,10 +198,50 @@ class DashboardService:
                     "resolved_at": {"$gte": today_start_dt},
                 }
             )
+            recent_tickets_raw = (
+                await tickets_collection.find(
+                    {"is_deleted": {"$ne": True}, "status": {"$in": ["Open", "In Progress"]}}
+                )
+                .sort("created_at", -1)
+                .limit(5)
+                .to_list(length=5)
+            )
+            recent_tickets = []
+            for t in recent_tickets_raw:
+                created_at = t.get("created_at")
+                requester_id = str(t.get("requester_id") or t.get("created_by") or t.get("employee_id") or "")
+                requester_name = t.get("created_by_name") or ""
+                profile_picture = None
+
+                if requester_id and requester_id in att_emp_map:
+                    emp = att_emp_map[requester_id]
+                    requester_name = requester_name or emp.get("name") or f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip()
+                    profile_picture = emp.get("profile_picture")
+                elif requester_id and ObjectId.is_valid(requester_id):
+                    u = await users_collection.find_one({"_id": ObjectId(requester_id)})
+                    if u:
+                        requester_name = requester_name or u.get("name") or u.get("username") or u.get("email") or ""
+                        profile_picture = u.get("profile_picture")
+
+                recent_tickets.append(
+                    {
+                        "id": str(t["_id"]),
+                        "ticket_number": t.get("ticket_number", ""),
+                        "title": t.get("title") or t.get("subject") or "Untitled Ticket",
+                        "status": t.get("status", "Open"),
+                        "priority": t.get("priority", "Medium"),
+                        "category": t.get("category", ""),
+                        "requester_name": requester_name or "Unknown",
+                        "profile_picture": profile_picture,
+                        "created_at": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at or ""),
+                    }
+                )
+
             tickets_summary = {
                 "open_count": open_tickets_count,
                 "in_progress_count": in_progress_tickets_count,
                 "resolved_today": resolved_tickets_today,
+                "recent_tickets": recent_tickets,
             }
 
             # 5. Birthdays (Today)
