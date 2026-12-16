@@ -361,7 +361,6 @@ class DashboardService:
                 "alerts": alerts_summary,
                 "birthdays": sorted(birthdays, key=lambda x: x["days_until"]),
                 "upcoming_holidays": upcoming_holidays_list,
-                "blogs": await DashboardService._get_latest_blogs(1),
             }
             return data, None
         except Exception as e:
