@@ -106,12 +106,6 @@ class LeaveRequestService:
                     total_allowed = 0
                 elif min_service_days > 0 and days_of_service < min_service_days:
                     total_allowed = 0
-                elif code == "EL" and total_allowed > 0:
-                    # 0.5 days per month of service max 6
-                    total_allowed = min(6, months_in_current_year * 0.5)
-                elif code == "CL_SL" and total_allowed > 0:
-                    # Prorated based on service months in current year (1 day/month)
-                    total_allowed = min(12, months_in_current_year * 1)
 
                 available = max(0, total_allowed - used)
                 if code != "PER":
@@ -340,31 +334,6 @@ class LeaveRequestService:
                 end_dt = datetime.strptime(leave_request.end_date, "%Y-%m-%d")
             except ValueError:
                 return None, "Invalid date format. Use YYYY-MM-DD."
-
-            prev_day = (start_dt - timedelta(days=1)).strftime("%Y-%m-%d")
-            next_day = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
-
-            adjacent_leaves = await leave_requests_collection.find({
-                "employee_id": leave_request.employee_id,
-                "status": {"$in": ["Approved", "Pending"]},
-                "is_deleted": {"$ne": True},
-                "$or": [
-                    {"end_date": prev_day},
-                    {"start_date": next_day}
-                ]
-            }).to_list(length=None)
-
-            for adj in adjacent_leaves:
-                adj_type = await leave_types_collection.find_one({"_id": ObjectId(adj.get("leave_type_id"))})
-                adj_code = adj_type.get("code") if adj_type else None
-
-                if adj_code and adj_code != "PER" and requested_code != "PER":
-                    if (requested_code in ["CL", "SL", "CL_SL"] or adj_code in ["CL", "SL", "CL_SL"]):
-                        if requested_code != adj_code:
-                            return None, (
-                                f"{requested_type.get('name')} cannot be combined with {adj_type.get('name')}. "
-                                f"Please maintain a working day between these leave types."
-                            )
 
             # Rule: Only one active permission allowed
             if requested_code == "PER":
