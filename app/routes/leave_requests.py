@@ -40,9 +40,6 @@ async def create_leave_request(
         except ValueError:
             return error_response(message="Invalid start date format. Use YYYY-MM-DD.", status_code=400)
 
-    if start_dt < (await get_company_now()).date():
-        return error_response(message="Cannot apply for leave on a past date.", status_code=400)
-
     attachment_path = None
     file_type = None
     if attachment:
