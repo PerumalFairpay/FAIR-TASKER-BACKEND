@@ -1846,18 +1846,39 @@ class AttendanceService:
 
             if new_status == "Absent":
                 update_fields["attendance_status"] = update_fields.get("attendance_status", "Absent")
+                update_fields["is_late"] = False
                 update_fields["is_half_day"] = False
+                update_fields["is_permission"] = False
                 update_fields["total_work_hours"] = 0.0
                 update_fields["overtime_hours"] = 0.0
+            elif new_status == "Holiday":
+                update_fields["is_late"] = False
+                update_fields["is_half_day"] = False
+                update_fields["is_permission"] = False
             elif new_status in ("Present", "Half Day"):
                 if new_status == "Half Day":
                     update_fields["status"] = "Present"
                     update_fields["attendance_status"] = "Half Day"
+                    update_fields["is_late"] = False
                     update_fields["is_half_day"] = True
+                    update_fields["is_permission"] = False
                 else:
-                    update_fields["attendance_status"] = update_fields.get("attendance_status", "Present")
+                    att_status = update_fields.get("attendance_status", "Present")
+                    update_fields["attendance_status"] = att_status
+                    if "is_late" not in update_fields:
+                        update_fields["is_late"] = att_status == "Late"
                     if "is_half_day" not in update_fields:
-                        update_fields["is_half_day"] = False
+                        update_fields["is_half_day"] = att_status == "Half Day"
+                    if "is_permission" not in update_fields:
+                        update_fields["is_permission"] = att_status == "Permission"
+            elif "attendance_status" in update_fields:
+                att_status = update_fields["attendance_status"]
+                if "is_late" not in update_fields:
+                    update_fields["is_late"] = att_status == "Late"
+                if "is_half_day" not in update_fields:
+                    update_fields["is_half_day"] = att_status == "Half Day"
+                if "is_permission" not in update_fields:
+                    update_fields["is_permission"] = att_status == "Permission"
 
             if old_status == "Leave" and new_status in ("Present", "Half Day"):
                 update_fields["leave_type_code"] = None
