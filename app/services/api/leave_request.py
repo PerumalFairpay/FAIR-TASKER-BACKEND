@@ -259,6 +259,8 @@ class LeaveRequestService:
                             }
                         )
                     else:
+                        if existing.get("edited_manually"):
+                            continue
                         current_status = existing.get("status")
                         update_fields = {
                             "device_type": "Auto Sync",

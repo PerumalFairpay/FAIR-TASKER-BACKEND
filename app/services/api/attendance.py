@@ -1795,3 +1795,105 @@ class AttendanceService:
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
+
+    @staticmethod
+    async def update_attendance(
+        attendance_id: str,
+        update_payload: dict,
+        updated_by: str,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one(
+                {"_id": ObjectId(attendance_id), "is_deleted": {"$ne": True}}
+            )
+            if not existing:
+                return None, "Attendance record not found"
+
+            new_status = update_payload.get("status")
+            if new_status == "Leave":
+                return None, "Cannot manually set status to Leave. Please submit and approve a leave request instead."
+
+            old_status = existing.get("status")
+            update_fields: Dict[str, Any] = {
+                k: v for k, v in update_payload.items() if v is not None
+            }
+
+            clock_in_val = update_fields.get("clock_in", existing.get("clock_in"))
+            clock_out_val = update_fields.get("clock_out", existing.get("clock_out"))
+
+            if (
+                ("clock_in" in update_fields or "clock_out" in update_fields)
+                and "total_work_hours" not in update_fields
+                and clock_in_val
+                and clock_out_val
+            ):
+                try:
+                    t_in = datetime.fromisoformat(str(clock_in_val).replace("Z", "+00:00"))
+                    t_out = datetime.fromisoformat(str(clock_out_val).replace("Z", "+00:00"))
+                    diff_secs = (t_out - t_in).total_seconds()
+                    if diff_secs < 0:
+                        return None, "Clock out time cannot be earlier than clock in time."
+                    update_fields["total_work_hours"] = round(diff_secs / 3600.0, 2)
+                except ValueError:
+                    pass
+
+            if new_status == "Absent":
+                update_fields["attendance_status"] = update_fields.get("attendance_status", "Absent")
+                update_fields["is_half_day"] = False
+                update_fields["total_work_hours"] = 0.0
+                update_fields["overtime_hours"] = 0.0
+            elif new_status in ("Present", "Half Day"):
+                if new_status == "Half Day":
+                    update_fields["status"] = "Present"
+                    update_fields["attendance_status"] = "Half Day"
+                    update_fields["is_half_day"] = True
+                else:
+                    update_fields["attendance_status"] = update_fields.get("attendance_status", "Present")
+                    if "is_half_day" not in update_fields:
+                        update_fields["is_half_day"] = False
+
+            if old_status == "Leave" and new_status in ("Present", "Half Day"):
+                update_fields["leave_type_code"] = None
+                emp_id = existing.get("employee_id")
+                att_date = existing.get("date")
+                if emp_id and att_date:
+                    linked_leave = await leave_requests_collection.find_one(
+                        {
+                            "employee_id": emp_id,
+                            "status": "Approved",
+                            "start_date": {"$lte": att_date},
+                            "end_date": {"$gte": att_date},
+                            "is_deleted": {"$ne": True},
+                        }
+                    )
+                    if linked_leave:
+                        deduct = 0.5 if linked_leave.get("leave_duration_type") == "Half Day" else 1.0
+                        new_total = max(0.0, float(linked_leave.get("total_days", 0)) - deduct)
+                        leave_update: Dict[str, Any] = {
+                            "total_days": new_total,
+                            "updated_at": datetime.utcnow(),
+                        }
+                        if new_total <= 0:
+                            leave_update["status"] = "Cancelled"
+                            leave_update["notes"] = f"Marked {new_status} manually in attendance on {att_date}"
+                        await leave_requests_collection.update_one(
+                            {"_id": linked_leave["_id"]},
+                            {"$set": leave_update},
+                        )
+
+            update_fields["edited_manually"] = True
+            update_fields["updated_at"] = datetime.utcnow()
+            update_fields["updated_by"] = updated_by
+
+            await attendance_collection.update_one(
+                {"_id": ObjectId(attendance_id)},
+                {"$set": update_fields},
+            )
+            updated = await attendance_collection.find_one({"_id": ObjectId(attendance_id)})
+            return normalize(updated), None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)

@@ -95,6 +95,8 @@ class AttendanceAdminEdit(BaseModel):
     is_late: Optional[bool] = None
     is_half_day: Optional[bool] = None
     is_permission: Optional[bool] = None
+    total_work_hours: Optional[float] = None
+    overtime_hours: Optional[float] = None
     device_type: Optional[str] = None
     notes: Optional[str] = None
 
