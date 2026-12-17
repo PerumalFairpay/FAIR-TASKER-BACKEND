@@ -222,6 +222,7 @@ class AttendanceService:
                                 "is_permission": is_permission,
                                 "is_half_day": is_half_day,
                                 "leave_type_code": leave_type_code,
+                                "shift_id": str(shift["_id"]) if shift else None,
                                 "notes": f"Overrode {existing.get('status')} - Employee clocked in ({attendance_status})",
                                 "updated_at": datetime.utcnow(),
                             }
@@ -233,6 +234,8 @@ class AttendanceService:
                     res["employee_details"] = get_employee_basic_details(emp)
                 return normalize(res), None, None
 
+            if shift:
+                attendance_data["shift_id"] = str(shift["_id"])
             attendance_data["created_at"] = datetime.utcnow()
             result = await attendance_collection.insert_one(attendance_data)
             attendance_data["id"] = str(result.inserted_id)
@@ -1308,6 +1311,7 @@ class AttendanceService:
                                 "is_permission": is_permission,
                                 "is_half_day": is_half_day,
                                 "leave_type_code": leave_type_code,
+                                "shift_id": str(shift["_id"]) if shift else None,
                                 "is_deleted": False,
                                 "deleted_at": None,
                                 "created_at": datetime.utcnow(),

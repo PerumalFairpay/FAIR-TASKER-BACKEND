@@ -26,6 +26,7 @@ class AttendanceBase(BaseModel):
     employee_id: str
     date: str  # Format: "YYYY-MM-DD"
     clock_in: str  # ISO 8601 timestamp
+    shift_id: Optional[str] = None
 
     device_type: str = "Web"  # Options: "Web", "Mobile", "Biometric", "Manual"
 
