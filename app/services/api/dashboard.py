@@ -58,8 +58,29 @@ class DashboardService:
 
             _, upcoming_holidays = await DashboardService._get_holidays(today_str)
 
+            user_role = DashboardService._extract_role(current_user)
+            is_manager = user_role == "manager"
+            managed_depts_set: Optional[set] = None
+            if is_manager:
+                managed_depts = current_user.get("managed_departments")
+                if managed_depts is None:
+                    u_id = current_user.get("id") or current_user.get("_id")
+                    u_doc = None
+                    if u_id and ObjectId.is_valid(str(u_id)):
+                        u_doc = await users_collection.find_one({"_id": ObjectId(str(u_id))})
+                    elif current_user.get("email"):
+                        u_doc = await users_collection.find_one({"email": current_user.get("email")})
+                    managed_depts = (u_doc or {}).get("managed_departments") or []
+                managed_depts_set = {str(d).strip().lower() for d in managed_depts if d}
+
             # 1. Attendance Metrics (Today, This Month, This Year)
             _, _, att_emp_map, active_headcount = await AttendanceService._resolve_scope_employees()
+            if managed_depts_set is not None:
+                att_emp_map = {
+                    k: v for k, v in att_emp_map.items()
+                    if str(v.get("department") or "").strip().lower() in managed_depts_set
+                }
+                active_headcount = len({str(v.get("id") or v.get("_id") or "") for v in att_emp_map.values() if v.get("id") or v.get("_id")})
             month_start_str = company_now.replace(day=1).strftime("%Y-%m-%d")
             year_start_str = company_now.replace(month=1, day=1).strftime("%Y-%m-%d")
 
@@ -94,6 +115,11 @@ class DashboardService:
             # Load employees for request details and birthdays
             employees_raw = await employees_collection.find({"is_deleted": {"$ne": True}}).limit(1000).to_list(length=1000)
             employees = [normalize(e) for e in employees_raw]
+            if managed_depts_set is not None:
+                employees = [
+                    e for e in employees
+                    if str(e.get("department") or "").strip().lower() in managed_depts_set
+                ]
             emp_lookup: Dict[str, dict] = {}
             for e in employees:
                 for key in (e.get("id"), e.get("_id"), e.get("employee_no_id")):
@@ -103,6 +129,8 @@ class DashboardService:
             # 2. Leave Requests
             leave_requests_raw = await leave_requests_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
             leave_requests = [normalize(l) for l in leave_requests_raw]
+            if managed_depts_set is not None:
+                leave_requests = [l for l in leave_requests if str(l.get("employee_id") or "") in emp_lookup]
             leave_types_raw = await leave_types_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
             lt_map = {str(lt.get("_id", lt.get("id"))): normalize(lt) for lt in leave_types_raw}
 
@@ -145,6 +173,8 @@ class DashboardService:
             # 3. WFH Requests
             wfh_raw = await wfh_requests_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
             wfh_requests = [normalize(w) for w in wfh_raw]
+            if managed_depts_set is not None:
+                wfh_requests = [w for w in wfh_requests if str(w.get("employee_id") or "") in emp_lookup]
             pending_wfh = sorted(
                 [w for w in wfh_requests if w.get("status") == "Pending"],
                 key=lambda x: str(x.get("created_at") or ""),
@@ -178,22 +208,30 @@ class DashboardService:
             }
 
             # 4. Tickets
+            ticket_filter: Dict[str, Any] = {"is_deleted": {"$ne": True}}
+            if managed_depts_set is not None:
+                scoped_ids = list(emp_lookup.keys())
+                ticket_filter["$or"] = [
+                    {"employee_id": {"$in": scoped_ids}},
+                    {"requester_id": {"$in": scoped_ids}},
+                    {"created_by": {"$in": scoped_ids}},
+                ]
             open_tickets_count = await tickets_collection.count_documents(
-                {"is_deleted": {"$ne": True}, "status": "Open"}
+                {**ticket_filter, "status": "Open"}
             )
             in_progress_tickets_count = await tickets_collection.count_documents(
-                {"is_deleted": {"$ne": True}, "status": "In Progress"}
+                {**ticket_filter, "status": "In Progress"}
             )
             resolved_tickets_today = await tickets_collection.count_documents(
                 {
-                    "is_deleted": {"$ne": True},
+                    **ticket_filter,
                     "status": {"$in": ["Resolved", "Closed"]},
                     "resolved_at": {"$gte": today_start_dt},
                 }
             )
             recent_tickets_raw = (
                 await tickets_collection.find(
-                    {"is_deleted": {"$ne": True}, "status": {"$in": ["Open", "In Progress"]}}
+                    {**ticket_filter, "status": {"$in": ["Open", "In Progress"]}}
                 )
                 .sort("created_at", -1)
                 .limit(5)
