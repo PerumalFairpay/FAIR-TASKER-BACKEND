@@ -49,13 +49,6 @@ class DashboardService:
         return [normalize(b) for b in blogs_raw]
 
     @staticmethod
-    async def get_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
-        user_role = DashboardService._extract_role(current_user)
-        if user_role in ["admin", "super_admin"]:
-            return await DashboardService.get_admin_dashboard_data(current_user)
-        return await DashboardService.get_employee_dashboard_data(current_user)
-
-    @staticmethod
     async def get_admin_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
         try:
             company_now = await get_company_now()
