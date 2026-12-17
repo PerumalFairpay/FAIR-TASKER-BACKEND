@@ -57,14 +57,25 @@ class AttendanceService:
             if emp:
                 target_emp_id = str(emp["_id"])
 
+            timezone_name = await get_company_timezone_name()
+            tz = resolve_timezone(timezone_name)
+
+            clock_in_utc = to_utc_iso(attendance.clock_in, timezone_name)
+            clock_in_dt = parse_to_utc_datetime(clock_in_utc, timezone_name)
+            clock_in_local = clock_in_dt.astimezone(tz)
+            clock_in_time = clock_in_local.time()
+            attendance_date = clock_in_local.strftime("%Y-%m-%d")
+
             existing = await attendance_collection.find_one({
                 "employee_id": target_emp_id,
-                "date": attendance.date,
+                "date": attendance_date,
                 "is_deleted": {"$ne": True}
             })
 
             attendance_data = attendance.dict()
             attendance_data["employee_id"] = target_emp_id
+            attendance_data["date"] = attendance_date
+            attendance_data["clock_in"] = clock_in_utc
             attendance_data["is_deleted"] = False
             attendance_data["deleted_at"] = None
             attendance_data["updated_at"] = datetime.utcnow()
@@ -99,13 +110,6 @@ class AttendanceService:
                 if l_conf:
                     late_grace_period = l_conf.get("value", 15)
 
-            timezone_name = await get_company_timezone_name()
-            tz = resolve_timezone(timezone_name)
-
-            attendance_data["clock_in"] = to_utc_iso(attendance.clock_in, timezone_name)
-            clock_in_dt = parse_to_utc_datetime(attendance_data["clock_in"], timezone_name)
-            clock_in_local = clock_in_dt.astimezone(tz)
-            clock_in_time = clock_in_local.time()
 
             def _parse_time(t_str, fallback="09:00"):
                 for fmt in ("%H:%M", "%H:%M:%S"):
