@@ -572,6 +572,9 @@ class LeaveRequestService:
             if not old_req:
                 return None, "Leave request not found"
 
+            if old_req.get("status") != "Pending":
+                return None, f"Cannot update a leave request that is already {old_req.get('status')}."
+
             update_data = {k: v for k, v in leave_request.dict().items() if v is not None}
             if attachment_path:
                 update_data["attachment"] = attachment_path
