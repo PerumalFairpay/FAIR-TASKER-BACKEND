@@ -26,6 +26,7 @@ class AttendanceBase(BaseModel):
     employee_id: str
     date: str  # Format: "YYYY-MM-DD"
     clock_in: str  # ISO 8601 timestamp
+    shift_id: Optional[str] = None
 
     device_type: str = "Web"  # Options: "Web", "Mobile", "Biometric", "Manual"
 
@@ -95,6 +96,8 @@ class AttendanceAdminEdit(BaseModel):
     is_late: Optional[bool] = None
     is_half_day: Optional[bool] = None
     is_permission: Optional[bool] = None
+    total_work_hours: Optional[float] = None
+    overtime_hours: Optional[float] = None
     device_type: Optional[str] = None
     notes: Optional[str] = None
 

@@ -238,64 +238,6 @@ async def generate_night_shift_attendance_records():
         return {"success": False, "message": str(e)}
 
 
-async def process_uncompensated_permissions():
-    try:
-        logger.info("Starting uncompensated permissions processing.")
-        uncompensated_permissions = await leave_requests_collection.find({
-            "status": "Approved",
-            "leave_duration_type": "Permission",
-            "is_compensated": {"$ne": True},
-            "start_date": {"$lt": (await get_company_now()).strftime("%Y-%m-%d")}
-        }).to_list(length=None)
-        
-        lop_type = await leave_types_collection.find_one({"code": "LOP"})
-        if not lop_type:
-            logger.error("LOP leave type not found. Cannot convert permissions.")
-            return {"success": False, "message": "LOP leave type not found"}
-            
-        lop_type_id = str(lop_type["_id"])
-        converted_count = 0
-        
-        for perm in uncompensated_permissions:
-            perm_id = perm["_id"]
-            emp_id = perm.get("employee_id")
-            date = perm.get("start_date")
-            
-            update_data = {
-                "leave_type_id": lop_type_id,
-                "leave_duration_type": "Half Day",
-                "half_day_session": "First Half",
-                "total_days": 0.5,
-                "reason": perm.get("reason", "") + " (Converted from uncompensated permission)",
-                "is_compensated": True
-            }
-            
-            await leave_requests_collection.update_one(
-                {"_id": perm_id},
-                {"$set": update_data}
-            )
-            
-            emp = await employees_collection.find_one({"_id": ObjectId(emp_id)})
-            if emp:
-                await attendance_collection.update_one(
-                    {"employee_id": str(emp.get("_id")), "date": date},
-                    {"$set": {
-                        "attendance_status": "Half Day",
-                        "is_half_day": True,
-                        "leave_type_code": "LOP",
-                        "notes": "Uncompensated permission converted to Half-Day LOP",
-                        "updated_at": datetime.utcnow()
-                    }}
-                )
-            converted_count += 1
-            
-        logger.info(f"Successfully converted {converted_count} uncompensated permissions to Half-Day LOP.")
-        return {"success": True, "converted_count": converted_count}
-    except Exception as e:
-        logger.error(f"Error processing uncompensated permissions: {str(e)}")
-        return {"success": False, "message": str(e)}
-
-
 async def process_unauthorized_absences():
     try:
         company_now = await get_company_now()

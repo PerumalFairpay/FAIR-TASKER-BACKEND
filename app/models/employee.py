@@ -47,7 +47,7 @@ class EmployeeBase(BaseModel):
     email: EmailStr
     personal_email: Optional[EmailStr] = None
     mobile: str
-    date_of_birth: str  
+    date_of_birth: Optional[str] = None
     gender: Optional[str] = None
     emergency_contact_name: Optional[str] = None
     emergency_contact_number: Optional[str] = None
@@ -56,9 +56,12 @@ class EmployeeBase(BaseModel):
     employee_type: Optional[str] = None
     employee_no_id: str
     biometric_id: Optional[str] = None
+    department_id: Optional[str] = None
+    designation_id: Optional[str] = None
     department: Optional[str] = None
     designation: Optional[str] = None
     role: Optional[str] = None
+    role_id: Optional[str] = None
     status: Optional[str] = "Active"
     shift_id: Optional[str] = None
     is_deleted: bool = False
@@ -104,9 +107,12 @@ class EmployeeUpdate(BaseModel):
     employee_type: Optional[str] = None
     employee_no_id: Optional[str] = None
     biometric_id: Optional[str] = None
+    department_id: Optional[str] = None
+    designation_id: Optional[str] = None
     department: Optional[str] = None
     designation: Optional[str] = None
     role: Optional[str] = None
+    role_id: Optional[str] = None
     status: Optional[str] = None
     shift_id: Optional[str] = None
     date_of_joining: Optional[str] = None
@@ -144,6 +150,8 @@ class EmployeeBasicDetails(BaseModel):
     last_name: Optional[str] = ""
     name: Optional[str] = ""  # Display name
     email: Optional[EmailStr] = None
+    designation_id: Optional[str] = None
+    department_id: Optional[str] = None
     designation: Optional[str] = None
     department: Optional[str] = None
     profile_picture: Optional[str] = None

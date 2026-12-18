@@ -13,7 +13,8 @@ from app.database import (
     assets_collection,
     asset_categories_collection,
     roles_collection,
-    attendance_collection
+    attendance_collection,
+    departments_collection
 )
 from app.models import EmployeeCreate, EmployeeUpdate, EmployeeDocument
 from app.utils import normalize, get_password_hash, get_company_now
@@ -22,6 +23,77 @@ import traceback
 
 
 class EmployeeService:
+
+    @staticmethod
+    async def _validate_and_sync_dept_fields(data: dict) -> Optional[str]:
+        """Validate department_id/designation_id against departments_collection and sync names."""
+        dept_id = data.get("department_id")
+        desig_id = data.get("designation_id")
+
+        if dept_id:
+            if not ObjectId.is_valid(dept_id):
+                return "Invalid department_id"
+            dept = await departments_collection.find_one({"_id": ObjectId(dept_id), "is_deleted": {"$ne": True}})
+            if not dept:
+                return "Department not found"
+            data["department"] = dept.get("name")
+
+        if desig_id:
+            if not ObjectId.is_valid(desig_id):
+                return "Invalid designation_id"
+            desig = await departments_collection.find_one({"_id": ObjectId(desig_id), "is_deleted": {"$ne": True}})
+            if not desig:
+                return "Designation not found"
+            if dept_id and str(desig.get("parent_id")) != str(dept_id):
+                return "Designation does not belong to the selected department"
+            data["designation"] = desig.get("name")
+
+        return None
+
+    @staticmethod
+    async def _populate_dept_names(employees: List[dict]) -> None:
+        """Batch-resolve department_id and designation_id into department and designation names."""
+        ids = set()
+        for emp in employees:
+            for key in ("department_id", "designation_id"):
+                val = emp.get(key)
+                if val and ObjectId.is_valid(val):
+                    ids.add(ObjectId(val))
+        if not ids:
+            return
+        dept_docs = await departments_collection.find(
+            {"_id": {"$in": list(ids)}, "is_deleted": {"$ne": True}}
+        ).to_list(length=None)
+        id_to_doc = {str(d["_id"]): normalize(d) for d in dept_docs}
+        for emp in employees:
+            dept_id = emp.get("department_id")
+            desig_id = emp.get("designation_id")
+            if dept_id in id_to_doc:
+                emp["department"] = id_to_doc[dept_id].get("name")
+                emp["department_details"] = id_to_doc[dept_id]
+            else:
+                emp["department_details"] = None
+            if desig_id in id_to_doc:
+                emp["designation"] = id_to_doc[desig_id].get("name")
+                emp["designation_details"] = id_to_doc[desig_id]
+            else:
+                emp["designation_details"] = None
+
+        role_ids = {
+            ObjectId(str(emp["role_id"]))
+            for emp in employees
+            if emp.get("role_id") and ObjectId.is_valid(str(emp["role_id"]))
+        }
+        role_map = {}
+        if role_ids:
+            from app.database import roles_collection
+            role_docs = await roles_collection.find(
+                {"_id": {"$in": list(role_ids)}, "is_deleted": {"$ne": True}}
+            ).to_list(length=None)
+            role_map = {str(r["_id"]): normalize(r) for r in role_docs}
+        for emp in employees:
+            r_id = str(emp.get("role_id") or "")
+            emp["role_details"] = role_map.get(r_id)
 
     @staticmethod
     async def get_dashboard_metrics(employee_id: Optional[str] = None) -> dict:
@@ -285,6 +357,10 @@ class EmployeeService:
             if profile_picture_path:
                 employee_data["profile_picture"] = profile_picture_path
 
+            dept_error = await EmployeeService._validate_and_sync_dept_fields(employee_data)
+            if dept_error:
+                return None, dept_error
+
             documents_to_save = employee_data.pop("documents", [])
             employee_data["is_deleted"] = False
             employee_data["deleted_at"] = None
@@ -336,10 +412,13 @@ class EmployeeService:
         search: Optional[str] = None,
         status: Optional[str] = None,
         role: Optional[str] = None,
-        work_mode: Optional[str] = None
+        work_mode: Optional[str] = None,
+        department_ids: Optional[List[str]] = None
     ) -> Tuple[Optional[List[dict]], int, Optional[str]]:
         try:
             query = {"is_deleted": {"$ne": True}}
+            if department_ids is not None:
+                query["department_id"] = {"$in": department_ids}
             if status:
                 query["status"] = status
             if role:
@@ -379,13 +458,14 @@ class EmployeeService:
                 norm_emp["documents"] = [normalize(d) for d in docs]
                 result.append(norm_emp)
 
+            await EmployeeService._populate_dept_names(result)
             return result, total_items, None
         except Exception as e:
             traceback.print_exc()
             return None, 0, str(e)
 
     @staticmethod
-    async def get_summary() -> Tuple[Optional[List[dict]], Optional[str]]:
+    async def get_summary() -> Tuple[Optional[dict], Optional[str]]:
         try:
             projection = {
                 "employee_no_id": 1,
@@ -398,6 +478,8 @@ class EmployeeService:
                 "marital_status": 1,
                 "designation": 1,
                 "department": 1,
+                "designation_id": 1,
+                "department_id": 1,
                 "employee_type": 1,
                 "mobile": 1,
                 "gender": 1,
@@ -406,7 +488,13 @@ class EmployeeService:
                 "lop_rule_01": 1,
             }
             employees = await employees_collection.find({"is_deleted": {"$ne": True}}, projection).to_list(length=None)
-            return [normalize(emp) for emp in employees], None
+            normalized_list = [normalize(emp) for emp in employees]
+            await EmployeeService._populate_dept_names(normalized_list)
+            grouped: dict = {}
+            for normalized in normalized_list:
+                dept = normalized.get("department") or "Unassigned"
+                grouped.setdefault(dept, []).append(normalized)
+            return grouped, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
@@ -427,6 +515,7 @@ class EmployeeService:
             norm_emp = normalize(employee)
             norm_emp.pop("hashed_password", None)
             norm_emp.pop("password", None)
+            await EmployeeService._populate_dept_names([norm_emp])
 
             docs = await employee_documents_collection.find({"employee_id": employee_id, "is_deleted": {"$ne": True}}).to_list(length=None)
             norm_emp["documents"] = [normalize(d) for d in docs]
@@ -479,6 +568,10 @@ class EmployeeService:
             update_data = {k: v for k, v in employee_in.dict().items() if v is not None}
             if profile_picture_path:
                 update_data["profile_picture"] = profile_picture_path
+
+            dept_error = await EmployeeService._validate_and_sync_dept_fields(update_data)
+            if dept_error:
+                return None, dept_error
 
             if "email" in update_data and update_data["email"] and update_data["email"] != current_emp.get("email"):
                 existing_email = await users_collection.find_one({
@@ -542,9 +635,23 @@ class EmployeeService:
                             }}
                         )
 
+            # Resolve role name from role_id so both stay in sync
+            if "role_id" in update_data and update_data["role_id"] and ObjectId.is_valid(str(update_data["role_id"])):
+                from app.database import roles_collection
+                role_doc = await roles_collection.find_one({
+                    "_id": ObjectId(str(update_data["role_id"])),
+                    "is_deleted": {"$ne": True}
+                })
+                if role_doc:
+                    update_data["role"] = str(role_doc.get("name", "")).lower()
+                    await employees_collection.update_one(
+                        {"_id": ObjectId(employee_id)},
+                        {"$set": {"role": update_data["role"]}}
+                    )
+
             # Sync user update
             user_update = {}
-            for field in ["email", "name", "mobile", "address", "role", "biometric_id", "employee_no_id"]:
+            for field in ["email", "name", "mobile", "address", "role", "role_id", "biometric_id", "employee_no_id"]:
                 if field in update_data:
                     user_update[field] = update_data[field]
 

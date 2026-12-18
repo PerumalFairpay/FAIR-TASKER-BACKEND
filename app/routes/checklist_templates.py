@@ -7,7 +7,7 @@ from app.auth import verify_token
 router = APIRouter(prefix="/checklist-templates", tags=["checklist-templates"], dependencies=[Depends(verify_token)])
 
 
-@router.post("/")
+@router.post("")
 async def create_checklist_template(template: EmployeeChecklistTemplateCreate):
     data, error = await ChecklistTemplateService.create(template)
     if error:
@@ -19,7 +19,7 @@ async def create_checklist_template(template: EmployeeChecklistTemplateCreate):
     )
 
 
-@router.get("/")
+@router.get("")
 async def get_checklist_templates():
     data, error = await ChecklistTemplateService.list()
     if error:

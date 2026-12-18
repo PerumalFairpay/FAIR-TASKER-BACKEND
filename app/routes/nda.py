@@ -237,7 +237,7 @@ async def delete_nda_request(nda_id: str):
 
 @router.get("/list")
 @router.get("")
-@router.get("/")
+@router.get("")
 async def list_nda_requests(
     page: int = 1,
     limit: int = 10,

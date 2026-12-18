@@ -7,6 +7,7 @@ from datetime import datetime
 from app.models import (
     AttendanceCreate,
     AttendanceUpdate,
+    AttendanceAdminEdit,
     BiometricSyncRequest,
     BreakRequest,
     OvertimeRequestCreate,
@@ -14,6 +15,7 @@ from app.models import (
     OvertimeSessionPayload,
 )
 from app.auth import verify_token, get_current_user
+from app.helper.department_scope import filter_records_by_managed_departments
 from app.services.api.attendance import AttendanceService
 from app.services.api.employee import EmployeeService
 from app.services.notification_helper import NotificationHelper
@@ -200,12 +202,13 @@ async def get_attendance_metrics(
     )
 
 
-@router.get("/", dependencies=[Depends(verify_token)])
+@router.get("", dependencies=[Depends(verify_token)])
 async def get_all_attendance(
     month: Optional[str] = None,
     employee_id: Optional[str] = None,
     status: Optional[str] = None,
     department: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     result, error = await AttendanceService.list(
         month=month,
@@ -216,9 +219,13 @@ async def get_all_attendance(
     if error:
         return error_response(message=f"Server Error: {error}", status_code=500)
 
+    records = await filter_records_by_managed_departments(
+        current_user, (result or {}).get("data", [])
+    )
+
     return success_response(
         message="Attendance records fetched",
-        data=(result or {}).get("data", [])
+        data=records
     )
 
 
@@ -572,7 +579,7 @@ async def review_overtime(
     user_perms = current_user.get("permissions", [])
 
     is_admin_or_hr = user_role in ["admin", "super_admin", "hr"]
-    has_perm = "attendance:access" in user_perms or "attendance:edit" in user_perms
+    has_perm = "attendance:access" in user_perms
     if not is_admin_or_hr and not has_perm:
         return error_response(
             message="Only administrators or authorized managers can approve or reject overtime.",
@@ -610,3 +617,33 @@ async def review_overtime(
         )
 
     return success_response(message=f"Overtime {review.status.lower()} successfully", data=data)
+
+
+@router.put("/{attendance_id}", dependencies=[Depends(verify_token)])
+async def edit_attendance_record(
+    attendance_id: str = Path(..., description="Attendance record MongoDB ObjectId"),
+    payload: AttendanceAdminEdit = ...,
+    current_user: dict = Depends(get_current_user),
+):
+    user_perms = current_user.get("permissions", [])
+    has_perm = "attendance:access" in user_perms
+    if not has_perm:
+        return error_response(
+            message="You do not have permission to edit attendance records.",
+            status_code=403,
+        )
+
+    editor_name = current_user.get("name") or current_user.get("email") or str(current_user.get("_id"))
+    data, error = await AttendanceService.update_attendance(
+        attendance_id=attendance_id,
+        update_payload=payload.dict(exclude_unset=True),
+        updated_by=editor_name,
+    )
+    if error:
+        lower_err = error.lower()
+        status_code = 404 if "not found" in lower_err else (
+            400 if "invalid" in lower_err or "cannot" in lower_err else 500
+        )
+        return error_response(message=error, status_code=status_code)
+
+    return success_response(message="Attendance record updated successfully", data=data)

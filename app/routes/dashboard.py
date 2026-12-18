@@ -15,19 +15,11 @@ def _dashboard_error_status(error: str) -> int:
     return 500
 
 
-@router.get("")
-async def get_dashboard_data(current_user: dict = Depends(get_current_user)):
-    data, error = await DashboardService.get_dashboard_data(current_user)
-    if error:
-        return error_response(message=error, status_code=_dashboard_error_status(error))
-    return success_response(message="Dashboard data fetched successfully", data=data)
-
-
 @router.get("/admin")
 async def get_admin_dashboard_data(current_user: dict = Depends(get_current_user)):
     user_role = DashboardService._extract_role(current_user)
-    if user_role not in ["admin", "super_admin"]:
-        return error_response(message="Admin access required", status_code=403)
+    if user_role not in ["admin", "super_admin", "manager"]:
+        return error_response(message="Admin or manager access required", status_code=403)
     data, error = await DashboardService.get_admin_dashboard_data(current_user)
     if error:
         return error_response(message=error, status_code=_dashboard_error_status(error))

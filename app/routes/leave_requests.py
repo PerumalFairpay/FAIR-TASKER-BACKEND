@@ -9,6 +9,7 @@ from app.helper.file_handler import save_upload_file
 from app.services.leave_email_service import send_leave_application_email, send_leave_status_email
 from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
+from app.helper.department_scope import can_access_department, get_accessible_department_ids, filter_records_by_managed_departments
 from app.utils import get_company_now
 
 router = APIRouter(prefix="/leave-requests", tags=["leave-requests"], dependencies=[Depends(verify_token)])
@@ -38,9 +39,6 @@ async def create_leave_request(
             start_dt = datetime.fromisoformat(start_date).date()
         except ValueError:
             return error_response(message="Invalid start date format. Use YYYY-MM-DD.", status_code=400)
-
-    if start_dt < (await get_company_now()).date():
-        return error_response(message="Cannot apply for leave on a past date.", status_code=400)
 
     attachment_path = None
     file_type = None
@@ -143,6 +141,9 @@ async def get_leave_requests(
     if error:
         return error_response(message=f"Failed to fetch leave requests: {error}", status_code=500)
 
+    if user_role != "employee":
+        data = await filter_records_by_managed_departments(current_user, data or [])
+
     # Compute pagination meta
     meta: dict = {}
     if limit and limit > 0:
@@ -164,20 +165,34 @@ async def get_leave_requests(
             "limit": total_items
         }
 
-    # If employee, attach their leave balances inside meta as well
-    if user_role == "employee" and target_emp_id:
-        balances = await LeaveRequestService.get_employee_leave_balances(target_emp_id)
+    if user_role == "employee":
+        for item in data or []:
+            if not item.get("is_show"):
+                item.pop("approved_reason", None)
+
+    # Attach leave balances for non-admin users (employees and managers)
+    balance_emp_id = target_emp_id or current_user.get("employee_id")
+    if user_role != "admin" and balance_emp_id:
+        balances = await LeaveRequestService.get_employee_leave_balances(balance_emp_id)
         meta["balances"] = balances
 
     return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
 
 
 @router.get("/{leave_request_id}")
-async def get_leave_request(leave_request_id: str):
+async def get_leave_request(
+    leave_request_id: str,
+    current_user: dict = Depends(get_current_user)
+):
     data, error = await LeaveRequestService.get(leave_request_id)
     if error:
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
+
+    user_role = (current_user.get("role") or "").lower()
+    if user_role == "employee" and data and not data.get("is_show"):
+        data.pop("approved_reason", None)
+
     return success_response(message="Leave request fetched successfully", data=data)
 
 
@@ -252,9 +267,21 @@ async def update_leave_status(
     if user_role != "admin" and not has_leave_access:
         return error_response(message="Only administrators or authorized managers can approve or reject leave requests.", status_code=403)
 
+    if get_accessible_department_ids(current_user) is not None:
+        existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+        if fetch_err or not existing_leave:
+            return error_response(message=fetch_err or "Leave request not found", status_code=404)
+        if str(existing_leave.get("employee_id", "")) == str(current_user.get("employee_id", "")):
+            return error_response(message="You cannot approve or reject your own leave request.", status_code=403)
+        emp_dept_id = (existing_leave.get("employee_details") or {}).get("department_id")
+        if not can_access_department(current_user, emp_dept_id):
+            return error_response(message="You can only manage leave requests for your assigned departments.", status_code=403)
+
     update_data = LeaveRequestUpdate(
         status=status_update.status,
-        rejection_reason=status_update.rejection_reason
+        approved_reason=status_update.approved_reason if status_update.status == "Approved" else None,
+        is_show=bool(status_update.is_show) if status_update.status == "Approved" else False,
+        rejection_reason=status_update.rejection_reason if status_update.status == "Rejected" else None,
     )
     data, error = await LeaveRequestService.update(leave_request_id, update_data)
     if error:
@@ -285,6 +312,8 @@ async def update_leave_status(
             )
             if normalized_status == "rejected" and status_update.rejection_reason:
                 notif_body += f" Reason: {status_update.rejection_reason}"
+            elif normalized_status == "approved" and status_update.approved_reason and status_update.is_show:
+                notif_body += f" Notes: {status_update.approved_reason}"
 
             NotificationHelper.trigger_employee_notification(
                 employee_id=str(data.get("employee_id", "")) or None,

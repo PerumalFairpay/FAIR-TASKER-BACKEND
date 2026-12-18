@@ -6,7 +6,8 @@ from app.services.api.employee import EmployeeService
 from app.helper.file_handler import file_handler
 from typing import Optional, List
 import json
-from app.auth import verify_token
+from app.auth import verify_token, get_current_user
+from app.helper.department_scope import get_accessible_department_ids, can_access_department
 
 router = APIRouter(prefix="/employees", tags=["employees"], dependencies=[Depends(verify_token)])
 
@@ -29,9 +30,12 @@ async def create_employee(
     marital_status: Optional[str] = Form(None),
     employee_type: Optional[str] = Form(None),
     employee_no_id: str = Form(...),
+    department_id: Optional[str] = Form(None),
+    designation_id: Optional[str] = Form(None),
     department: Optional[str] = Form(None),
     designation: Optional[str] = Form(None),
     role: Optional[str] = Form(None),
+    role_id: str = Form(...),
     status: Optional[str] = Form("Active"),
     date_of_joining: Optional[str] = Form(None),
     confirmation_date: Optional[str] = Form(None),
@@ -96,6 +100,9 @@ async def create_employee(
         marital_status=marital_status,
         employee_type=employee_type,
         employee_no_id=employee_no_id,
+        role_id=role_id,
+        department_id=department_id,
+        designation_id=designation_id,
         department=department,
         designation=designation,
         role=role,
@@ -150,15 +157,18 @@ async def get_employees(
     search: Optional[str] = None,
     status: Optional[str] = None,
     role: Optional[str] = None,
-    work_mode: Optional[str] = None
+    work_mode: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
 ):
+    accessible_dept_ids = get_accessible_department_ids(current_user)
     data, total_items, error = await EmployeeService.list(
         page=page,
         limit=limit,
         search=search,
         status=status,
         role=role,
-        work_mode=work_mode
+        work_mode=work_mode,
+        department_ids=accessible_dept_ids
     )
     if error:
         return error_response(message=f"Failed to fetch employees: {error}", status_code=500)
@@ -179,10 +189,24 @@ async def get_employees(
 
 
 @router.get("/summary")
-async def get_employees_summary():
+async def get_employees_summary(current_user: dict = Depends(get_current_user)):
     data, error = await EmployeeService.get_summary()
     if error:
         return error_response(message=f"Failed to fetch employees summary: {error}", status_code=500)
+
+    accessible_dept_ids = get_accessible_department_ids(current_user)
+    if accessible_dept_ids is not None and isinstance(data, dict):
+        allowed = set(accessible_dept_ids)
+        data = {
+            dept: [
+                emp for emp in emps
+                if str(emp.get("department_id", "")) in allowed
+                or str(emp.get("designation_id", "")) in allowed
+            ]
+            for dept, emps in data.items()
+        }
+        data = {dept: emps for dept, emps in data.items() if emps}
+
     return success_response(
         message="Employees summary fetched successfully",
         data=data
@@ -202,11 +226,14 @@ async def get_employee_summary_details(employee_id: str):
 
 
 @router.get("/{employee_id}")
-async def get_employee(employee_id: str):
+async def get_employee(employee_id: str, current_user: dict = Depends(get_current_user)):
     data, error = await EmployeeService.get(employee_id)
     if error:
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
+    is_self = str(data.get("id", "")) == str(current_user.get("employee_id", ""))
+    if not is_self and not can_access_department(current_user, data.get("department_id")):
+        return error_response(message="You do not have permission to view this employee", status_code=403)
     return success_response(
         message="Employee fetched successfully",
         data=data
@@ -216,6 +243,7 @@ async def get_employee(employee_id: str):
 @router.put("/update/{employee_id}")
 async def update_employee(
     employee_id: str,
+    current_user: dict = Depends(get_current_user),
     first_name: Optional[str] = Form(None),
     last_name: Optional[str] = Form(None),
     name: Optional[str] = Form(None),
@@ -230,9 +258,12 @@ async def update_employee(
     marital_status: Optional[str] = Form(None),
     employee_type: Optional[str] = Form(None),
     employee_no_id: Optional[str] = Form(None),
+    department_id: Optional[str] = Form(None),
+    designation_id: Optional[str] = Form(None),
     department: Optional[str] = Form(None),
     designation: Optional[str] = Form(None),
     role: Optional[str] = Form(None),
+    role_id: Optional[str] = Form(None),
     status: Optional[str] = Form(None),
     date_of_joining: Optional[str] = Form(None),
     confirmation_date: Optional[str] = Form(None),
@@ -263,6 +294,8 @@ async def update_employee(
     weekly_off: Optional[str] = Form(None),
     lop_rule_01: Optional[bool] = Form(None),
 ):
+    if get_accessible_department_ids(current_user) is not None and str(employee_id) == str(current_user.get("employee_id", "")):
+        return error_response(message="You cannot update your own employee details.", status_code=403)
     profile_pic_path = None
     if profile_picture:
         uploaded = await file_handler.upload_file(profile_picture, subfolder="employees")
@@ -300,6 +333,9 @@ async def update_employee(
         marital_status=marital_status,
         employee_type=employee_type,
         employee_no_id=employee_no_id,
+        role_id=role_id,
+        department_id=department_id,
+        designation_id=designation_id,
         department=department,
         designation=designation,
         role=role,

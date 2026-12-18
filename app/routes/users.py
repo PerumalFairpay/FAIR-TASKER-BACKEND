@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from app.services.api.user import UserService
 from app.services.api.permission import PermissionService
 from app.models import UserPermissionUpdate
+from app.models.user import UserManagedDepartmentsUpdate
 from app.helper.response_helper import success_response, error_response
 from app.auth import verify_token, get_current_user
 from typing import Optional
@@ -68,6 +69,39 @@ async def update_user_permissions(
     return success_response(
         message="User permissions updated successfully",
         data=detail,
+    )
+
+
+@router.put("/{user_id}/managed-departments")
+async def update_user_managed_departments(
+    user_id: str,
+    payload: UserManagedDepartmentsUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Assign one or more managed departments to a user (e.g. a Manager)."""
+    role_val = current_user.get("role")
+    user_role_str = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "").lower()
+    if user_role_str != "admin":
+        return error_response(
+            message="Only administrators can manage department assignments", status_code=403
+        )
+
+    from app.database import users_collection
+    from bson import ObjectId
+
+    if not ObjectId.is_valid(user_id):
+        return error_response(message="Invalid user ID", status_code=400)
+
+    result = await users_collection.update_one(
+        {"_id": ObjectId(user_id), "is_deleted": {"$ne": True}},
+        {"$set": {"managed_department_ids": payload.managed_department_ids}},
+    )
+    if result.matched_count == 0:
+        return error_response(message="User not found", status_code=404)
+
+    return success_response(
+        message="Managed departments updated successfully",
+        data={"user_id": user_id, "managed_department_ids": payload.managed_department_ids},
     )
 
 @router.get("/{user_id}")

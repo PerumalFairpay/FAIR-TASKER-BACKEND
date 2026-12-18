@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends
 from app.models import DepartmentCreate, DepartmentUpdate
 from app.services.api.department import DepartmentService
 from app.helper.response_helper import success_response, error_response
-from app.auth import verify_token
+from app.auth import verify_token, get_current_user
+from app.helper.department_scope import get_accessible_department_ids
 
 router = APIRouter(prefix="/departments", tags=["departments"], dependencies=[Depends(verify_token)])
 
@@ -24,10 +25,27 @@ async def get_departments():
 
 
 @router.get("/nested")
-async def get_nested_departments():
+async def get_nested_departments(current_user: dict = Depends(get_current_user)):
     data, error = await DepartmentService.list_nested()
     if error:
         return error_response(message=f"Failed to fetch nested departments: {error}", status_code=500)
+
+    accessible_dept_ids = get_accessible_department_ids(current_user)
+    if accessible_dept_ids is not None:
+        allowed = set(accessible_dept_ids)
+
+        def filter_tree(nodes, parent_allowed=False):
+            filtered = []
+            for node in nodes:
+                node_id = str(node.get("id") or node.get("_id") or "")
+                is_allowed = parent_allowed or (node_id in allowed)
+                children = filter_tree(node.get("children") or [], parent_allowed=is_allowed)
+                if is_allowed or children:
+                    filtered.append({**node, "children": children})
+            return filtered
+
+        data = filter_tree(data or [])
+
     return success_response(message="Nested departments fetched successfully", data=data)
 
 

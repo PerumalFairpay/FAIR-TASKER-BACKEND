@@ -7,7 +7,7 @@ from app.auth import verify_token
 router = APIRouter(prefix="/asset-categories", tags=["asset-categories"], dependencies=[Depends(verify_token)])
 
 
-@router.post("/")
+@router.post("")
 async def create_asset_category(category: AssetCategoryCreate):
     data, error = await AssetCategoryService.create(category)
     if error:

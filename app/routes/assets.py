@@ -7,7 +7,7 @@ from app.auth import verify_token
 router = APIRouter(prefix="/assets", tags=["assets"], dependencies=[Depends(verify_token)])
 
 
-@router.post("/")
+@router.post("")
 async def create_asset(
     asset_name: str = Form(...),
     asset_unique_id: str = Form(...),

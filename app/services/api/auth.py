@@ -5,6 +5,7 @@ from app.database import (
     password_resets_collection,
     attendance_collection,
     shifts_collection,
+    departments_collection,
 )
 from bson import ObjectId
 from app.models import UserLogin
@@ -132,6 +133,25 @@ class AuthService:
                         "overtime_hours": att.get("overtime_hours", 0.0),
                     }
             user_copy["today_attendance"] = today_attendance
+
+            managed_dept_ids = [
+                ObjectId(str(dept_id))
+                for dept_id in (user_copy.get("managed_department_ids") or [])
+                if ObjectId.is_valid(str(dept_id))
+            ]
+            managed_departments = []
+            if managed_dept_ids:
+                cursor = departments_collection.find({
+                    "_id": {"$in": managed_dept_ids},
+                    "is_deleted": {"$ne": True},
+                })
+                async for dept in cursor:
+                    managed_departments.append({
+                        "id": str(dept["_id"]),
+                        "name": dept.get("name"),
+                        "description": dept.get("description"),
+                    })
+            user_copy["managed_departments"] = managed_departments
 
             return user_copy, None
         except Exception as e:

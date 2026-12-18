@@ -4,8 +4,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.jobs.attendance_jobs import (
     generate_daily_attendance_records,
     generate_today_preplanned_records,
-    generate_night_shift_attendance_records,
-    process_uncompensated_permissions
+    generate_night_shift_attendance_records
 )
 from app.services.api.wfh_request import WFHRequestService
 from app.services.attendance_reminder_service import AttendanceReminderService
@@ -63,16 +62,6 @@ def init_scheduler():
         replace_existing=True
     )
     
-    # 4. Monthly Job: Process Uncompensated Permissions
-    # Runs on the 1st of every month at 01:00 AM UTC (06:30 AM IST)
-    scheduler.add_job(
-        process_uncompensated_permissions,
-        trigger=CronTrigger(day=1, hour=1, minute=0),
-        id="process_uncompensated_permissions",
-        name="Convert Uncompensated Permissions to LOP",
-        replace_existing=True
-    )
-
     # 5. Daily Job: Revert Expired Temporary Work From Home (WFH)
     # Runs daily at 18:31 UTC (00:01 AM IST, midnight)
     scheduler.add_job(

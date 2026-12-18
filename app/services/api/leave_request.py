@@ -71,7 +71,7 @@ class LeaveRequestService:
                 code = lt.get("code")
                 base_allowed = lt.get("number_of_days", 0)
 
-                if code == "PER":
+                if lt.get("tracking_unit") == "count":
                     # Count instances, not days, for Permissions. Track monthly total.
                     used = sum([
                         1 for r in requests
@@ -106,15 +106,9 @@ class LeaveRequestService:
                     total_allowed = 0
                 elif min_service_days > 0 and days_of_service < min_service_days:
                     total_allowed = 0
-                elif code == "EL" and total_allowed > 0:
-                    # 0.5 days per month of service max 6
-                    total_allowed = min(6, months_in_current_year * 0.5)
-                elif code == "CL_SL" and total_allowed > 0:
-                    # Prorated based on service months in current year (1 day/month)
-                    total_allowed = min(12, months_in_current_year * 1)
 
                 available = max(0, total_allowed - used)
-                if code != "PER":
+                if lt.get("tracking_unit") != "count":
                     available = max(0, min(available, monthly_cap_remaining))
 
                 balances.append(
@@ -207,7 +201,10 @@ class LeaveRequestService:
 
             today = datetime.utcnow().strftime("%Y-%m-%d")
 
-            if start_date <= today <= end_date:
+            if start_date and end_date and start_date <= today:
+                sync_end = min(end_date, today)
+                start_dt = datetime.strptime(start_date[:10], "%Y-%m-%d")
+                end_dt = datetime.strptime(sync_end[:10], "%Y-%m-%d")
                 duration_type = leave_req.get("leave_duration_type")
 
                 leave_type_code = None
@@ -233,58 +230,65 @@ class LeaveRequestService:
                     return
 
                 emp_standard_id = str(employee.get("_id"))
-                existing = await attendance_collection.find_one({"employee_id": emp_standard_id, "date": today})
+                curr_dt = start_dt
+                while curr_dt <= end_dt:
+                    target_date = curr_dt.strftime("%Y-%m-%d")
+                    curr_dt += timedelta(days=1)
 
-                if not existing:
-                    if duration_type == "Permission":
-                        return
+                    existing = await attendance_collection.find_one({"employee_id": emp_standard_id, "date": target_date})
 
-                    await attendance_collection.insert_one(
-                        {
-                            "employee_id": emp_standard_id,
-                            "date": today,
-                            "status": "Leave",
-                            "attendance_status": attendance_status,
-                            "is_half_day": is_half_day,
-                            "leave_type_code": leave_type_code,
-                            "notes": reason,
-                            "clock_in": None,
-                            "clock_out": None,
-                            "total_work_hours": 0.0,
-                            "overtime_hours": 0.0,
-                            "device_type": "Auto Sync",
-                            "created_at": datetime.utcnow(),
-                        }
-                    )
-                else:
-                    current_status = existing.get("status")
-                    update_fields = {
-                        "device_type": "Auto Sync",
-                        "updated_at": datetime.utcnow()
-                    }
+                    if not existing:
+                        if duration_type == "Permission":
+                            continue
 
-                    if current_status == "Absent":
-                        if duration_type != "Permission":
-                            update_fields["status"] = "Leave"
-
-                    if duration_type == "Permission":
-                        update_fields["attendance_status"] = "Permission"
-                        update_fields["notes"] = f"Approved Permission: {reason}"
-                    elif duration_type == "Half Day":
-                        update_fields["is_half_day"] = True
-                        update_fields["attendance_status"] = "Half Day"
-                        update_fields["notes"] = f"Approved Half Day: {reason}"
+                        await attendance_collection.insert_one(
+                            {
+                                "employee_id": emp_standard_id,
+                                "date": target_date,
+                                "status": "Leave",
+                                "attendance_status": attendance_status,
+                                "is_half_day": is_half_day,
+                                "leave_type_code": leave_type_code,
+                                "notes": reason,
+                                "clock_in": None,
+                                "clock_out": None,
+                                "total_work_hours": 0.0,
+                                "overtime_hours": 0.0,
+                                "device_type": "Auto Sync",
+                                "created_at": datetime.utcnow(),
+                            }
+                        )
                     else:
-                        update_fields["status"] = "Leave"
-                        update_fields["attendance_status"] = attendance_status
-                        update_fields["is_half_day"] = False
-                        update_fields["leave_type_code"] = leave_type_code
-                        update_fields["notes"] = f"Approved Leave: {reason}"
+                        if existing.get("edited_manually"):
+                            continue
+                        current_status = existing.get("status")
+                        update_fields = {
+                            "device_type": "Auto Sync",
+                            "updated_at": datetime.utcnow()
+                        }
 
-                    await attendance_collection.update_one(
-                        {"_id": existing["_id"]},
-                        {"$set": update_fields}
-                    )
+                        if current_status == "Absent":
+                            if duration_type != "Permission":
+                                update_fields["status"] = "Leave"
+
+                        if duration_type == "Permission":
+                            update_fields["attendance_status"] = "Permission"
+                            update_fields["notes"] = f"Approved Permission: {reason}"
+                        elif duration_type == "Half Day":
+                            update_fields["is_half_day"] = True
+                            update_fields["attendance_status"] = "Half Day"
+                            update_fields["notes"] = f"Approved Half Day: {reason}"
+                        else:
+                            update_fields["status"] = "Leave"
+                            update_fields["attendance_status"] = attendance_status
+                            update_fields["is_half_day"] = False
+                            update_fields["leave_type_code"] = leave_type_code
+                            update_fields["notes"] = f"Approved Leave: {reason}"
+
+                        await attendance_collection.update_one(
+                            {"_id": existing["_id"]},
+                            {"$set": update_fields}
+                        )
         except Exception as e:
             traceback.print_exc()
 
@@ -333,33 +337,8 @@ class LeaveRequestService:
             except ValueError:
                 return None, "Invalid date format. Use YYYY-MM-DD."
 
-            prev_day = (start_dt - timedelta(days=1)).strftime("%Y-%m-%d")
-            next_day = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
-
-            adjacent_leaves = await leave_requests_collection.find({
-                "employee_id": leave_request.employee_id,
-                "status": {"$in": ["Approved", "Pending"]},
-                "is_deleted": {"$ne": True},
-                "$or": [
-                    {"end_date": prev_day},
-                    {"start_date": next_day}
-                ]
-            }).to_list(length=None)
-
-            for adj in adjacent_leaves:
-                adj_type = await leave_types_collection.find_one({"_id": ObjectId(adj.get("leave_type_id"))})
-                adj_code = adj_type.get("code") if adj_type else None
-
-                if adj_code and adj_code != "PER" and requested_code != "PER":
-                    if (requested_code in ["CL", "SL", "CL_SL"] or adj_code in ["CL", "SL", "CL_SL"]):
-                        if requested_code != adj_code:
-                            return None, (
-                                f"{requested_type.get('name')} cannot be combined with {adj_type.get('name')}. "
-                                f"Please maintain a working day between these leave types."
-                            )
-
-            # Rule: Only one active permission allowed
-            if requested_code == "PER":
+            # Rule: Only one active uncompensated request allowed
+            if requested_type.get("requires_compensation"):
                 uncompensated_permission = await leave_requests_collection.find_one({
                     "employee_id": leave_request.employee_id,
                     "leave_type_id": str(requested_type["_id"]),
@@ -446,43 +425,42 @@ class LeaveRequestService:
             leave_request_data["total_days"] = calculated_days
             requested_days = calculated_days
 
-            if requested_code != "LOP":
-                balances = await LeaveRequestService.get_employee_leave_balances(leave_request.employee_id)
-                balance_info = next((b for b in balances if b["code"] == requested_code), None)
+            balances = await LeaveRequestService.get_employee_leave_balances(leave_request.employee_id)
+            balance_info = next((b for b in balances if b["code"] == requested_code), None)
 
-                if not balance_info:
-                    return None, f"Eligibility not met for {requested_type.get('name')}."
+            if not balance_info:
+                return None, f"Eligibility not met for {requested_type.get('name')}."
 
-                if requested_code == "PER":
-                    if balance_info["available"] < 1:
-                        return None, (
-                            f"Monthly limit for {requested_type.get('name')} reached. "
-                            f"Allowed: {balance_info['monthly_allowed']}, Used: {balance_info['used']}."
-                        )
+            if requested_type.get("tracking_unit") == "count":
+                if balance_info["available"] < 1:
+                    return None, (
+                        f"Monthly limit for {requested_type.get('name')} reached. "
+                        f"Allowed: {balance_info['monthly_allowed']}, Used: {balance_info['used']}."
+                    )
 
-                    allowed_hrs = float(requested_type.get("allowed_hours") or 0.0)
-                    if allowed_hrs > 0 and leave_request.start_time and leave_request.end_time:
-                        try:
-                            # Support formats like "HH:MM", "HH:MM:SS", "hh:mm AM/PM"
-                            time_fmt = "%I:%M %p" if ("AM" in leave_request.start_time.upper() or "PM" in leave_request.start_time.upper()) else "%H:%M"
-                            t1 = datetime.strptime(leave_request.start_time.strip(), time_fmt)
-                            end_time_fmt = "%I:%M %p" if ("AM" in leave_request.end_time.upper() or "PM" in leave_request.end_time.upper()) else "%H:%M"
-                            t2 = datetime.strptime(leave_request.end_time.strip(), end_time_fmt)
-                            diff_seconds = (t2 - t1).total_seconds()
-                            if diff_seconds <= 0:
-                                diff_seconds += 24 * 3600  # Crossed midnight
-                            diff_hours = diff_seconds / 3600.0
+                allowed_hrs = float(requested_type.get("allowed_hours") or 0.0)
+                if allowed_hrs > 0 and leave_request.start_time and leave_request.end_time:
+                    try:
+                        # Support formats like "HH:MM", "HH:MM:SS", "hh:mm AM/PM"
+                        time_fmt = "%I:%M %p" if ("AM" in leave_request.start_time.upper() or "PM" in leave_request.start_time.upper()) else "%H:%M"
+                        t1 = datetime.strptime(leave_request.start_time.strip(), time_fmt)
+                        end_time_fmt = "%I:%M %p" if ("AM" in leave_request.end_time.upper() or "PM" in leave_request.end_time.upper()) else "%H:%M"
+                        t2 = datetime.strptime(leave_request.end_time.strip(), end_time_fmt)
+                        diff_seconds = (t2 - t1).total_seconds()
+                        if diff_seconds <= 0:
+                            diff_seconds += 24 * 3600  # Crossed midnight
+                        diff_hours = diff_seconds / 3600.0
 
-                            if diff_hours > allowed_hrs:
-                                return None, f"Permission cannot exceed {allowed_hrs} hours. Requested duration: {diff_hours:.1f} hours."
-                        except Exception as te:
-                            traceback.print_exc()
-                else:
-                    if balance_info["available"] < requested_days:
-                        return None, (
-                            f"Insufficient leave balance. Available: {balance_info['available']} days, "
-                            f"Requested: {requested_days} days. Please select Loss of Pay (LOP) if you wish to proceed."
-                        )
+                        if diff_hours > allowed_hrs:
+                            return None, f"Permission cannot exceed {allowed_hrs} hours. Requested duration: {diff_hours:.1f} hours."
+                    except Exception as te:
+                        traceback.print_exc()
+            else:
+                if balance_info["available"] < requested_days:
+                    return None, (
+                        f"Insufficient leave balance. Available: {balance_info['available']} days, "
+                        f"Requested: {requested_days} days. Please select Loss of Pay (LOP) if you wish to proceed."
+                    )
 
             if attachment_path:
                 leave_request_data["attachment"] = attachment_path
@@ -596,18 +574,12 @@ class LeaveRequestService:
             if not old_req:
                 return None, "Leave request not found"
 
+            if old_req.get("status") != "Pending":
+                return None, f"Cannot update a leave request that is already {old_req.get('status')}."
+
             update_data = {k: v for k, v in leave_request.dict().items() if v is not None}
             if attachment_path:
                 update_data["attachment"] = attachment_path
-
-            # Date checks
-            if "start_date" in update_data:
-                try:
-                    start_dt = datetime.strptime(update_data["start_date"], "%Y-%m-%d").date()
-                except ValueError:
-                    start_dt = datetime.fromisoformat(update_data["start_date"]).date()
-                if start_dt < (await get_company_now()).date():
-                    return None, "Cannot set start date to a past date."
 
             if "start_date" in update_data or "end_date" in update_data:
                 new_start = update_data.get("start_date") or old_req.get("start_date")

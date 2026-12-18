@@ -4,7 +4,8 @@ from app.models import TaskAttachment, EODReportItem
 from app.services.api.eod_report import EODReportService
 from app.helper.response_helper import success_response, error_response
 from app.helper.file_handler import file_handler
-from app.auth import verify_token
+from app.auth import verify_token, get_current_user
+from app.helper.department_scope import filter_records_by_managed_departments
 
 router = APIRouter(prefix="/tasks", tags=["eod-reports"], dependencies=[Depends(verify_token)])
 
@@ -50,6 +51,7 @@ async def get_eod_reports(
     date: Optional[str] = None,
     priority: Optional[str] = None,
     search: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     data, error = await EODReportService.get_eod_reports(
         project_id=project_id,
@@ -60,4 +62,8 @@ async def get_eod_reports(
     )
     if error:
         return error_response(message=f"Failed to fetch EOD reports: {error}", status_code=500)
+    if not assigned_to:
+        data = await filter_records_by_managed_departments(
+            current_user, data or [], employee_id_key="employee_id"
+        )
     return success_response(message="EOD reports fetched successfully", data=data)

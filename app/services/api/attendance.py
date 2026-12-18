@@ -57,14 +57,25 @@ class AttendanceService:
             if emp:
                 target_emp_id = str(emp["_id"])
 
+            timezone_name = await get_company_timezone_name()
+            tz = resolve_timezone(timezone_name)
+
+            clock_in_utc = to_utc_iso(attendance.clock_in, timezone_name)
+            clock_in_dt = parse_to_utc_datetime(clock_in_utc, timezone_name)
+            clock_in_local = clock_in_dt.astimezone(tz)
+            clock_in_time = clock_in_local.time()
+            attendance_date = clock_in_local.strftime("%Y-%m-%d")
+
             existing = await attendance_collection.find_one({
                 "employee_id": target_emp_id,
-                "date": attendance.date,
+                "date": attendance_date,
                 "is_deleted": {"$ne": True}
             })
 
             attendance_data = attendance.dict()
             attendance_data["employee_id"] = target_emp_id
+            attendance_data["date"] = attendance_date
+            attendance_data["clock_in"] = clock_in_utc
             attendance_data["is_deleted"] = False
             attendance_data["deleted_at"] = None
             attendance_data["updated_at"] = datetime.utcnow()
@@ -75,8 +86,11 @@ class AttendanceService:
             if shift_id and ObjectId.is_valid(shift_id):
                 shift = await shifts_collection.find_one({"_id": ObjectId(shift_id), "is_deleted": {"$ne": True}})
 
-            if not shift and emp and emp.get("department"):
-                dept = await departments_collection.find_one({"name": emp.get("department"), "is_deleted": {"$ne": True}})
+            if not shift and emp and (emp.get("department_id") or emp.get("department")):
+                if emp.get("department_id") and ObjectId.is_valid(emp.get("department_id")):
+                    dept = await departments_collection.find_one({"_id": ObjectId(emp.get("department_id")), "is_deleted": {"$ne": True}})
+                else:
+                    dept = await departments_collection.find_one({"name": emp.get("department"), "is_deleted": {"$ne": True}})
                 if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
                     shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"]), "is_deleted": {"$ne": True}})
 
@@ -96,13 +110,6 @@ class AttendanceService:
                 if l_conf:
                     late_grace_period = l_conf.get("value", 15)
 
-            timezone_name = await get_company_timezone_name()
-            tz = resolve_timezone(timezone_name)
-
-            attendance_data["clock_in"] = to_utc_iso(attendance.clock_in, timezone_name)
-            clock_in_dt = parse_to_utc_datetime(attendance_data["clock_in"], timezone_name)
-            clock_in_local = clock_in_dt.astimezone(tz)
-            clock_in_time = clock_in_local.time()
 
             def _parse_time(t_str, fallback="09:00"):
                 for fmt in ("%H:%M", "%H:%M:%S"):
@@ -215,6 +222,7 @@ class AttendanceService:
                                 "is_permission": is_permission,
                                 "is_half_day": is_half_day,
                                 "leave_type_code": leave_type_code,
+                                "shift_id": str(shift["_id"]) if shift else None,
                                 "notes": f"Overrode {existing.get('status')} - Employee clocked in ({attendance_status})",
                                 "updated_at": datetime.utcnow(),
                             }
@@ -226,6 +234,8 @@ class AttendanceService:
                     res["employee_details"] = get_employee_basic_details(emp)
                 return normalize(res), None, None
 
+            if shift:
+                attendance_data["shift_id"] = str(shift["_id"])
             attendance_data["created_at"] = datetime.utcnow()
             result = await attendance_collection.insert_one(attendance_data)
             attendance_data["id"] = str(result.inserted_id)
@@ -340,8 +350,11 @@ class AttendanceService:
                     if emp and emp.get("shift_id") and ObjectId.is_valid(emp["shift_id"]):
                         shift = await shifts_collection.find_one({"_id": ObjectId(emp["shift_id"])})
 
-                    if not shift and emp and emp.get("department"):
-                        dept = await departments_collection.find_one({"name": emp.get("department")})
+                    if not shift and emp and (emp.get("department_id") or emp.get("department")):
+                        if emp.get("department_id") and ObjectId.is_valid(emp.get("department_id")):
+                            dept = await departments_collection.find_one({"_id": ObjectId(emp.get("department_id"))})
+                        else:
+                            dept = await departments_collection.find_one({"name": emp.get("department")})
                         if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
                             shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
 
@@ -1298,6 +1311,7 @@ class AttendanceService:
                                 "is_permission": is_permission,
                                 "is_half_day": is_half_day,
                                 "leave_type_code": leave_type_code,
+                                "shift_id": str(shift["_id"]) if shift else None,
                                 "is_deleted": False,
                                 "deleted_at": None,
                                 "created_at": datetime.utcnow(),
@@ -1786,6 +1800,129 @@ class AttendanceService:
             wb.save(output)
             output.seek(0)
             return output, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def update_attendance(
+        attendance_id: str,
+        update_payload: dict,
+        updated_by: str,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(attendance_id):
+                return None, "Invalid attendance ID"
+
+            existing = await attendance_collection.find_one(
+                {"_id": ObjectId(attendance_id), "is_deleted": {"$ne": True}}
+            )
+            if not existing:
+                return None, "Attendance record not found"
+
+            new_status = update_payload.get("status")
+            if new_status == "Leave":
+                return None, "Cannot manually set status to Leave. Please submit and approve a leave request instead."
+
+            old_status = existing.get("status")
+            update_fields: Dict[str, Any] = {
+                k: v for k, v in update_payload.items() if v is not None
+            }
+
+            clock_in_val = update_fields.get("clock_in", existing.get("clock_in"))
+            clock_out_val = update_fields.get("clock_out", existing.get("clock_out"))
+
+            if (
+                ("clock_in" in update_fields or "clock_out" in update_fields)
+                and "total_work_hours" not in update_fields
+                and clock_in_val
+                and clock_out_val
+            ):
+                try:
+                    t_in = datetime.fromisoformat(str(clock_in_val).replace("Z", "+00:00"))
+                    t_out = datetime.fromisoformat(str(clock_out_val).replace("Z", "+00:00"))
+                    diff_secs = (t_out - t_in).total_seconds()
+                    if diff_secs < 0:
+                        return None, "Clock out time cannot be earlier than clock in time."
+                    update_fields["total_work_hours"] = round(diff_secs / 3600.0, 2)
+                except ValueError:
+                    pass
+
+            if new_status == "Absent":
+                update_fields["attendance_status"] = update_fields.get("attendance_status", "Absent")
+                update_fields["is_late"] = False
+                update_fields["is_half_day"] = False
+                update_fields["is_permission"] = False
+                update_fields["total_work_hours"] = 0.0
+                update_fields["overtime_hours"] = 0.0
+            elif new_status == "Holiday":
+                update_fields["is_late"] = False
+                update_fields["is_half_day"] = False
+                update_fields["is_permission"] = False
+            elif new_status in ("Present", "Half Day"):
+                if new_status == "Half Day":
+                    update_fields["status"] = "Present"
+                    update_fields["attendance_status"] = "Half Day"
+                    update_fields["is_late"] = False
+                    update_fields["is_half_day"] = True
+                    update_fields["is_permission"] = False
+                else:
+                    att_status = update_fields.get("attendance_status", "Present")
+                    update_fields["attendance_status"] = att_status
+                    if "is_late" not in update_fields:
+                        update_fields["is_late"] = att_status == "Late"
+                    if "is_half_day" not in update_fields:
+                        update_fields["is_half_day"] = att_status == "Half Day"
+                    if "is_permission" not in update_fields:
+                        update_fields["is_permission"] = att_status == "Permission"
+            elif "attendance_status" in update_fields:
+                att_status = update_fields["attendance_status"]
+                if "is_late" not in update_fields:
+                    update_fields["is_late"] = att_status == "Late"
+                if "is_half_day" not in update_fields:
+                    update_fields["is_half_day"] = att_status == "Half Day"
+                if "is_permission" not in update_fields:
+                    update_fields["is_permission"] = att_status == "Permission"
+
+            if old_status == "Leave" and new_status in ("Present", "Half Day"):
+                update_fields["leave_type_code"] = None
+                emp_id = existing.get("employee_id")
+                att_date = existing.get("date")
+                if emp_id and att_date:
+                    linked_leave = await leave_requests_collection.find_one(
+                        {
+                            "employee_id": emp_id,
+                            "status": "Approved",
+                            "start_date": {"$lte": att_date},
+                            "end_date": {"$gte": att_date},
+                            "is_deleted": {"$ne": True},
+                        }
+                    )
+                    if linked_leave:
+                        deduct = 0.5 if linked_leave.get("leave_duration_type") == "Half Day" else 1.0
+                        new_total = max(0.0, float(linked_leave.get("total_days", 0)) - deduct)
+                        leave_update: Dict[str, Any] = {
+                            "total_days": new_total,
+                            "updated_at": datetime.utcnow(),
+                        }
+                        if new_total <= 0:
+                            leave_update["status"] = "Cancelled"
+                            leave_update["notes"] = f"Marked {new_status} manually in attendance on {att_date}"
+                        await leave_requests_collection.update_one(
+                            {"_id": linked_leave["_id"]},
+                            {"$set": leave_update},
+                        )
+
+            update_fields["edited_manually"] = True
+            update_fields["updated_at"] = datetime.utcnow()
+            update_fields["updated_by"] = updated_by
+
+            await attendance_collection.update_one(
+                {"_id": ObjectId(attendance_id)},
+                {"$set": update_fields},
+            )
+            updated = await attendance_collection.find_one({"_id": ObjectId(attendance_id)})
+            return normalize(updated), None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)

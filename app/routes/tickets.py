@@ -15,7 +15,7 @@ from app.auth import get_current_user
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 
-@router.post("/")
+@router.post("")
 async def create_ticket(
     title: str = Form(
         ...,
@@ -83,7 +83,7 @@ async def create_ticket(
     )
 
 
-@router.get("/")
+@router.get("")
 async def get_tickets(
     search: Optional[str] = Query(None, description="Search across ticket number, title, or description"),
     status: Optional[str] = Query(None, description="Filter by status: Open, In Progress, Resolved, Closed"),

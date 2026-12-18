@@ -43,6 +43,12 @@ PERMISSIONS_DATA = [
     {"code": "goal:view", "name": "View Goals", "module": "Goal", "description": "Can view own assigned goals and log progress updates"},
     {"code": "goal:access", "name": "Goal Access (Manage)", "module": "Goal", "description": "Can create, assign, edit, delete, and review employee goals"},
     {"code": "fyro:view", "name": "View Fyro", "module": "Fyro", "description": "Can access and use Fyro AI assistant"},
+    {"code": "blog:view", "name": "View Blog", "module": "Blog", "description": "Can view blog posts"},
+    {"code": "blog:access", "name": "Manage Blog", "module": "Blog", "description": "Can create, edit, and delete blog posts"},
+    {"code": "career:view", "name": "View Careers", "module": "Career", "description": "Can view career job postings"},
+    {"code": "career:access", "name": "Manage Careers", "module": "Career", "description": "Can create, edit, and delete career job postings"},
+    {"code": "ticket:view", "name": "View Tickets", "module": "Ticket", "description": "Can view support tickets"},
+    {"code": "ticket:access", "name": "Manage Tickets", "module": "Ticket", "description": "Can manage and resolve support tickets"},
 ]
 
 
@@ -149,6 +155,8 @@ async def seed():
             "wfh:view",
             "goal:view",
             "fyro:view",
+            "blog:view",
+            "ticket:view",
         }
 
         emp_perm_docs = await permissions_collection.find({

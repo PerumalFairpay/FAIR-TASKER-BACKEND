@@ -12,6 +12,7 @@ class UserBase(BaseModel):
     role: Optional[str] = "employee"
     address: Optional[str] = None
     permissions: List[str] = []
+    managed_department_ids: List[str] = []
     is_deleted: bool = False
     deleted_at: Optional[datetime] = None
 
@@ -43,6 +44,9 @@ class UserPermissionsUpdate(BaseModel):
 
 class UserPermissionUpdate(BaseModel):
     permission_ids: List[str]
+
+class UserManagedDepartmentsUpdate(BaseModel):
+    managed_department_ids: List[str]
 
 class UserPermissionsDetailResponse(BaseModel):
     user_id: str

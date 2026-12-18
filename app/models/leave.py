@@ -17,6 +17,8 @@ class LeaveTypeBase(BaseModel):
     min_service_days: int = 0
     notice_period_days: int = 0
     allow_adjacent_to_holiday: bool = True
+    tracking_unit: str = "days"
+    requires_compensation: bool = False
 
 class LeaveTypeCreate(LeaveTypeBase):
     pass
@@ -36,6 +38,8 @@ class LeaveTypeUpdate(BaseModel):
     min_service_days: Optional[int] = None
     notice_period_days: Optional[int] = None
     allow_adjacent_to_holiday: Optional[bool] = None
+    tracking_unit: Optional[str] = None
+    requires_compensation: Optional[bool] = None
 
 class LeaveTypeResponse(LeaveTypeBase):
     id: str
@@ -61,6 +65,8 @@ class LeaveRequestBase(BaseModel):
     attachment: Optional[str] = None
     file_type: Optional[str] = None
     status: str = "Pending"
+    approved_reason: Optional[str] = None
+    is_show: bool = False
     rejection_reason: Optional[str] = None
     is_compensated: bool = False
 
@@ -83,11 +89,15 @@ class LeaveRequestUpdate(BaseModel):
     attachment: Optional[str] = None
     file_type: Optional[str] = None
     status: Optional[str] = None
+    approved_reason: Optional[str] = None
+    is_show: Optional[bool] = None
     rejection_reason: Optional[str] = None
     is_compensated: Optional[bool] = None
 
 class LeaveRequestStatusUpdate(BaseModel):
     status: str
+    approved_reason: Optional[str] = None
+    is_show: Optional[bool] = False
     rejection_reason: Optional[str] = None
 
 class LeaveRequestResponse(LeaveRequestBase):

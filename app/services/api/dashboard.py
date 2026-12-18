@@ -7,11 +7,15 @@ from app.database import (
     attendance_collection,
     leave_requests_collection,
     leave_types_collection,
+    wfh_requests_collection,
+    tickets_collection,
+    users_collection,
     projects_collection,
     tasks_collection,
     holidays_collection,
     blogs_collection
 )
+from app.services.api.attendance import AttendanceService
 from app.utils import normalize, get_company_now
 import traceback
 
@@ -45,451 +49,351 @@ class DashboardService:
         return [normalize(b) for b in blogs_raw]
 
     @staticmethod
-    async def get_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
-        user_role = DashboardService._extract_role(current_user)
-        if user_role in ["admin", "super_admin"]:
-            return await DashboardService.get_admin_dashboard_data(current_user)
-        return await DashboardService.get_employee_dashboard_data(current_user)
-
-    @staticmethod
     async def get_admin_dashboard_data(current_user: dict) -> Tuple[Optional[dict], Optional[str]]:
         try:
             company_now = await get_company_now()
             today_str = company_now.strftime("%Y-%m-%d")
-            all_holidays, upcoming_holidays = await DashboardService._get_holidays(today_str)
+            now_utc = company_now.replace(tzinfo=None)
+            today_start_dt = datetime.strptime(today_str, "%Y-%m-%d")
 
-            if True:
-                # --- ADMIN DASHBOARD ---
-                now_utc = company_now.replace(tzinfo=None)
-                today_str = company_now.strftime("%Y-%m-%d")
+            _, upcoming_holidays = await DashboardService._get_holidays(today_str)
 
-                # 1. Employee Analytics
-                employees_raw = await employees_collection.find({"is_deleted": {"$ne": True}}).limit(1000).to_list(length=1000)
-                employees = [normalize(e) for e in employees_raw]
+            user_role = DashboardService._extract_role(current_user)
+            is_manager = user_role == "manager"
+            managed_depts_set: Optional[set] = None
+            if is_manager:
+                managed_depts = current_user.get("managed_departments")
+                if managed_depts is None:
+                    u_id = current_user.get("id") or current_user.get("_id")
+                    u_doc = None
+                    if u_id and ObjectId.is_valid(str(u_id)):
+                        u_doc = await users_collection.find_one({"_id": ObjectId(str(u_id))})
+                    elif current_user.get("email"):
+                        u_doc = await users_collection.find_one({"email": current_user.get("email")})
+                    managed_depts = (u_doc or {}).get("managed_departments") or []
+                managed_depts_set = {str(d).strip().lower() for d in managed_depts if d}
 
-                thirty_days_ago = (now_utc - timedelta(days=30)).strftime("%Y-%m-%d")
-                sixty_days_ago = (now_utc - timedelta(days=60)).strftime("%Y-%m-%d")
-
-                total_employees = len(employees)
-                active_employees = len([e for e in employees if e.get("status") == "Active"])
-                inactive_employees = total_employees - active_employees
-
-                new_hires_this_month = len([e for e in employees if e.get("date_of_joining") and e.get("date_of_joining") >= thirty_days_ago])
-                new_hires_last_month = len([e for e in employees if e.get("date_of_joining") and sixty_days_ago <= e.get("date_of_joining") < thirty_days_ago])
-
-                growth_rate = 0.0
-                if total_employees - new_hires_this_month > 0:
-                    growth_rate = round((new_hires_this_month / (total_employees - new_hires_this_month)) * 100, 1)
-
-                attrition_this_month = len([e for e in employees if e.get("status") == "Inactive" and e.get("updated_at") and str(e.get("updated_at")) >= thirty_days_ago])
-                attrition_rate = round((attrition_this_month / total_employees) * 100, 1) if total_employees > 0 else 0.0
-
-                # Work Mode Distribution
-                work_modes = {"Office": 0, "Remote": 0, "Hybrid": 0}
-                for e in employees:
-                    m = e.get("work_mode", "Office")
-                    if m in work_modes:
-                        work_modes[m] += 1
-
-                work_mode_dist = {
-                    "office": work_modes["Office"],
-                    "remote": work_modes["Remote"],
-                    "hybrid": work_modes["Hybrid"],
-                    "office_percentage": round((work_modes["Office"] / total_employees) * 100, 1) if total_employees > 0 else 0,
-                    "remote_percentage": round((work_modes["Remote"] / total_employees) * 100, 1) if total_employees > 0 else 0,
-                    "hybrid_percentage": round((work_modes["Hybrid"] / total_employees) * 100, 1) if total_employees > 0 else 0
+            # 1. Attendance Metrics (Today, This Month, This Year)
+            _, _, att_emp_map, active_headcount = await AttendanceService._resolve_scope_employees()
+            if managed_depts_set is not None:
+                att_emp_map = {
+                    k: v for k, v in att_emp_map.items()
+                    if str(v.get("department") or "").strip().lower() in managed_depts_set
                 }
+                active_headcount = len({str(v.get("id") or v.get("_id") or "") for v in att_emp_map.values() if v.get("id") or v.get("_id")})
+            month_start_str = company_now.replace(day=1).strftime("%Y-%m-%d")
+            year_start_str = company_now.replace(month=1, day=1).strftime("%Y-%m-%d")
 
-                recent_hires = sorted(
-                    [e for e in employees if e.get("date_of_joining")],
-                    key=lambda x: x.get("date_of_joining"),
-                    reverse=True
-                )[:5]
+            raw_year_attendance = await attendance_collection.find(
+                {"date": {"$gte": year_start_str, "$lte": today_str}, "is_deleted": {"$ne": True}}
+            ).to_list(length=None)
+            scoped_year_attendance = [
+                r for r in raw_year_attendance if str(r.get("employee_id") or "") in att_emp_map
+            ]
+            scoped_month_attendance = [
+                r for r in scoped_year_attendance if (r.get("date") or "") >= month_start_str
+            ]
+            scoped_today_attendance = [
+                r for r in scoped_month_attendance if r.get("date") == today_str
+            ]
 
-                upcoming_confirmations = []
-                for e in employees:
-                    conf_date = e.get("confirmation_date")
-                    if conf_date and conf_date >= today_str:
-                        try:
-                            days_diff = (datetime.strptime(conf_date, "%Y-%m-%d") - datetime.strptime(today_str, "%Y-%m-%d")).days
-                            if days_diff <= 30:
-                                upcoming_confirmations.append({**e, "days_until_confirmation": days_diff})
-                        except Exception:
-                            pass
+            today_metrics = AttendanceService._summarize_attendance_records(
+                scoped_today_attendance, active_headcount, is_today=True
+            )
+            today_metrics["date"] = today_str
 
-                upcoming_exits = []
-                for e in employees:
-                    last_day = e.get("last_working_day")
-                    if last_day and last_day >= today_str:
-                        try:
-                            days_diff = (datetime.strptime(last_day, "%Y-%m-%d") - datetime.strptime(today_str, "%Y-%m-%d")).days
-                            if days_diff <= 30:
-                                upcoming_exits.append({**e, "days_remaining": days_diff})
-                        except Exception:
-                            pass
+            month_metrics = AttendanceService._summarize_attendance_records(
+                scoped_month_attendance, active_headcount, is_today=False
+            )
+            month_metrics["date"] = company_now.strftime("%Y-%m")
 
-                employee_analytics = {
-                    "overview": {
-                        "total_count": total_employees,
-                        "active_count": active_employees,
-                        "inactive_count": inactive_employees,
-                        "new_hires_this_month": new_hires_this_month,
-                        "new_hires_last_month": new_hires_last_month,
-                        "growth_rate_percentage": growth_rate,
-                        "attrition_this_month": attrition_this_month,
-                        "attrition_rate_percentage": attrition_rate
-                    },
-                    "work_mode_distribution": work_mode_dist,
-                    "recent_hires": [
-                        {
-                            "id": e.get("id"), "name": e.get("name"), "email": e.get("email"),
-                            "profile_picture": e.get("profile_picture"), "department": e.get("department"),
-                            "designation": e.get("designation"), "date_of_joining": e.get("date_of_joining")
-                        } for e in recent_hires
-                    ],
-                    "upcoming_confirmations": [
-                        {
-                            "id": e.get("id"), "name": e.get("name"), "email": e.get("email"),
-                            "profile_picture": e.get("profile_picture"), "department": e.get("department"),
-                            "confirmation_date": e.get("confirmation_date"), "days_until_confirmation": e.get("days_until_confirmation")
-                        } for e in sorted(upcoming_confirmations, key=lambda x: x["confirmation_date"])[:5]
-                    ],
-                    "upcoming_exits": [
-                        {
-                            "id": e.get("id"), "name": e.get("name"), "email": e.get("email"),
-                            "profile_picture": e.get("profile_picture"), "department": e.get("department"),
-                            "last_working_day": e.get("last_working_day"), "days_remaining": e.get("days_remaining")
-                        } for e in sorted(upcoming_exits, key=lambda x: x["last_working_day"])[:5]
-                    ]
-                }
+            year_metrics = AttendanceService._summarize_attendance_records(
+                scoped_year_attendance, active_headcount, is_today=False
+            )
+            year_metrics["date"] = company_now.strftime("%Y")
 
-                # 2. Attendance Analytics
-                start_of_week = (now_utc - timedelta(days=now_utc.weekday())).strftime("%Y-%m-%d")
-                start_of_month = now_utc.replace(day=1).strftime("%Y-%m-%d")
+            # Load employees for request details and birthdays
+            employees_raw = await employees_collection.find({"is_deleted": {"$ne": True}}).limit(1000).to_list(length=1000)
+            employees = [normalize(e) for e in employees_raw]
+            if managed_depts_set is not None:
+                employees = [
+                    e for e in employees
+                    if str(e.get("department") or "").strip().lower() in managed_depts_set
+                ]
+            emp_lookup: Dict[str, dict] = {}
+            for e in employees:
+                for key in (e.get("id"), e.get("_id"), e.get("employee_no_id")):
+                    if key:
+                        emp_lookup[str(key)] = e
 
-                today_records = await attendance_collection.find({"date": today_str, "is_deleted": {"$ne": True}}).limit(2000).to_list(length=2000)
-                week_records = await attendance_collection.find({"date": {"$gte": start_of_week, "$lte": today_str}, "is_deleted": {"$ne": True}}).limit(2000).to_list(length=2000)
-                month_records = await attendance_collection.find({"date": {"$gte": start_of_month, "$lte": today_str}, "is_deleted": {"$ne": True}}).limit(2000).to_list(length=2000)
+            # 2. Leave Requests
+            leave_requests_raw = await leave_requests_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
+            leave_requests = [normalize(l) for l in leave_requests_raw]
+            if managed_depts_set is not None:
+                leave_requests = [l for l in leave_requests if str(l.get("employee_id") or "") in emp_lookup]
+            leave_types_raw = await leave_types_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
+            lt_map = {str(lt.get("_id", lt.get("id"))): normalize(lt) for lt in leave_types_raw}
 
-                today_data = [normalize(r) for r in today_records]
-                week_data = [normalize(r) for r in week_records]
-                month_data = [normalize(r) for r in month_records]
+            pending_leaves = sorted(
+                [l for l in leave_requests if l.get("status") == "Pending"],
+                key=lambda x: str(x.get("created_at") or ""),
+                reverse=True,
+            )
+            approved_leaves_today = len([
+                l for l in leave_requests
+                if l.get("status") == "Approved"
+                and str(l.get("start_date") or "") <= today_str <= str(l.get("end_date") or "")
+            ])
+            leave_type_counts: Dict[str, int] = {}
+            for l in pending_leaves:
+                lt_name = (lt_map.get(str(l.get("leave_type_id") or "")) or {}).get("name") or "Other"
+                leave_type_counts[lt_name] = leave_type_counts.get(lt_name, 0) + 1
 
-                def calc_avg_hours(data_list):
-                    if not data_list:
-                        return 0.0
-                    total_hours = sum(float(r.get("total_work_hours", 0)) for r in data_list)
-                    return round(total_hours / len(data_list), 1) if len(data_list) > 0 else 0.0
-
-                today_avg_hours = calc_avg_hours(today_data)
-                week_present = len([r for r in week_data if r.get("status") in ["Present", "Late"]])
-                week_late = len([r for r in week_data if r.get("status") == "Late" or r.get("is_late")])
-                week_avg_hours = calc_avg_hours(week_data)
-
-                # Counts for today
-                today_present_cnt = len([r for r in today_data if r.get("status") in ["Present", "Late", "Overtime"]])
-                today_absent_cnt = len([r for r in today_data if r.get("status") == "Absent"])
-                today_leave_cnt = len([r for r in today_data if r.get("status") == "Leave"])
-                today_late_cnt = len([r for r in today_data if r.get("status") == "Late" or r.get("is_late") or (r.get("attendance_status") or "").lower() == "late"])
-                today_half_day_cnt = len([r for r in today_data if r.get("is_half_day") or (r.get("attendance_status") or "").lower() == "half day"])
-                today_permission_cnt = len([r for r in today_data if (r.get("attendance_status") or "").lower() == "permission"])
-                today_ontime_cnt = len([r for r in today_data if (r.get("attendance_status") or "").lower() == "ontime"])
-
-                # Month counts
-                month_late_cnt = len([r for r in month_data if r.get("status") == "Late" or r.get("is_late") or (r.get("attendance_status") or "").lower() == "late"])
-                month_absent_cnt = len([r for r in month_data if r.get("status") == "Absent"])
-
-                # Concerns
-                attendance_concerns = []
-                emp_att_summary = {}
-                for r in month_data:
-                    eid = r.get("employee_id")
-                    if eid not in emp_att_summary:
-                        emp_att_summary[eid] = {"late": 0, "absent": 0, "present": 0}
-                    status = r.get("status")
-                    if status == "Late" or r.get("is_late"):
-                        emp_att_summary[eid]["late"] += 1
-                    elif status == "Absent":
-                        emp_att_summary[eid]["absent"] += 1
-                    elif status == "Present":
-                        emp_att_summary[eid]["present"] += 1
-
-                for eid, stats in emp_att_summary.items():
-                    if stats["late"] > 3 or stats["absent"] > 2:
-                        emp_info = next((e for e in employees if str(e.get("employee_no_id")) == str(eid) or str(e.get("id")) == str(eid)), {})
-                        attendance_concerns.append({
-                            "employee_id": eid,
-                            "name": emp_info.get("name", "Unknown"),
-                            "profile_picture": emp_info.get("profile_picture"),
-                            "late_count": stats["late"],
-                            "absent_days": stats["absent"],
-                            "concern_level": "high" if stats["late"] > 5 or stats["absent"] > 3 else "medium"
-                        })
-
-                attendance_analytics = {
-                    "today": {
-                        "date": today_str,
-                        "total_employees": total_employees,
-                        "present": today_present_cnt,
-                        "on_time": today_ontime_cnt,
-                        "absent": today_absent_cnt,
-                        "on_leave": today_leave_cnt,
-                        "late": today_late_cnt,
-                        "half_day": today_half_day_cnt,
-                        "permission": today_permission_cnt,
-                        "holiday": len([h for h in all_holidays if h.get("date") == today_str]),
-                        "present_percentage": round((today_present_cnt / total_employees) * 100, 1) if total_employees > 0 else 0,
-                        "avg_work_hours": today_avg_hours
-                    },
-                    "this_week": {
-                        "avg_attendance_percentage": round((week_present / (total_employees * 5)) * 100, 1) if total_employees > 0 else 0,
-                        "total_late_instances": week_late,
-                        "avg_work_hours_per_day": week_avg_hours
-                    },
-                    "this_month": {
-                        "total_late_instances": month_late_cnt,
-                        "total_absences": month_absent_cnt,
-                        "avg_work_hours_per_day": calc_avg_hours(month_data)
-                    },
-                    "attendance_concerns": sorted(attendance_concerns, key=lambda x: x["late_count"] + x["absent_days"], reverse=True)[:5]
-                }
-
-                # 3. Leave Management
-                leave_requests_raw = await leave_requests_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
-                leave_requests = [normalize(l) for l in leave_requests_raw]
-
-                # Map details
-                leave_types_raw = await leave_types_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
-                lt_map = {str(lt.get("_id", lt.get("id"))): normalize(lt) for lt in leave_types_raw}
-                emp_map = {str(e.get("_id", e.get("id"))): e for e in employees}
-
-                for l in leave_requests:
-                    emp_val = emp_map.get(str(l.get("employee_id")))
-                    l["employee_details"] = emp_val
-                    l["leave_type_details"] = lt_map.get(str(l.get("leave_type_id")))
-
-                pending_leaves = [l for l in leave_requests if l.get("status") == "Pending"]
-                approved_today = len([l for l in leave_requests if l.get("status") == "Approved" and l.get("start_date") <= today_str <= l.get("end_date")])
-
-                leave_analytics = {
-                    "overview": {
-                        "pending_requests": len(pending_leaves),
-                        "approved_today": approved_today,
-                        "total_leaves_this_month": len([l for l in leave_requests if l.get("status") == "Approved" and l.get("start_date") >= start_of_month])
-                    },
-                    "pending_requests": [
-                        {
-                            "id": str(l.get("id")), "employee_name": (l.get("employee_details") or {}).get("name"),
-                            "leave_type": (l.get("leave_type_details") or {}).get("name"),
-                            "start_date": l.get("start_date"), "end_date": l.get("end_date"),
-                            "total_days": l.get("total_days"), "reason": l.get("reason"),
-                            "applied_on": l.get("created_at")
-                        } for l in sorted(pending_leaves, key=lambda x: str(x.get("created_at")), reverse=True)[:5]
-                    ]
-                }
-
-                # 4. Project Analytics
-                projects_raw = await projects_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
-                projects = [normalize(p) for p in projects_raw]
-
-                project_analytics = {
-                    "overview": {
-                        "total_projects": len(projects),
-                        "active_projects": len([p for p in projects if p.get("status") == "Active"]),
-                        "completed_projects": len([p for p in projects if p.get("status") == "Completed"]),
-                        "on_hold_projects": len([p for p in projects if p.get("status") == "On Hold"])
+            leave_requests_summary = {
+                "pending_count": len(pending_leaves),
+                "approved_today": approved_leaves_today,
+                "leave_type_counts": leave_type_counts,
+                "requests": [
+                    {
+                        "id": str(l.get("id") or ""),
+                        "employee_id": str(l.get("employee_id") or ""),
+                        "employee_name": (emp_lookup.get(str(l.get("employee_id") or "")) or {}).get("name", "Unknown"),
+                        "profile_picture": (emp_lookup.get(str(l.get("employee_id") or "")) or {}).get("profile_picture"),
+                        "leave_type": (lt_map.get(str(l.get("leave_type_id") or "")) or {}).get("name", ""),
+                        "start_date": l.get("start_date"),
+                        "end_date": l.get("end_date"),
+                        "days": l.get("total_days"),
+                        "reason": l.get("reason"),
+                        "status": l.get("status"),
                     }
+                    for l in pending_leaves[:5]
+                ],
+            }
+
+            # 3. WFH Requests
+            wfh_raw = await wfh_requests_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
+            wfh_requests = [normalize(w) for w in wfh_raw]
+            if managed_depts_set is not None:
+                wfh_requests = [w for w in wfh_requests if str(w.get("employee_id") or "") in emp_lookup]
+            pending_wfh = sorted(
+                [w for w in wfh_requests if w.get("status") == "Pending"],
+                key=lambda x: str(x.get("created_at") or ""),
+                reverse=True,
+            )
+            approved_wfh_today = len([
+                w for w in wfh_requests
+                if w.get("status") == "Approved"
+                and (
+                    (str(w.get("start_date") or "") <= today_str <= str(w.get("end_date") or ""))
+                    or (w.get("request_type") == "Permanent" and not w.get("end_date") and str(w.get("start_date") or "") <= today_str)
+                )
+            ])
+            wfh_requests_summary = {
+                "pending_count": len(pending_wfh),
+                "approved_today": approved_wfh_today,
+                "requests": [
+                    {
+                        "id": str(w.get("id") or ""),
+                        "employee_id": str(w.get("employee_id") or ""),
+                        "employee_name": (emp_lookup.get(str(w.get("employee_id") or "")) or {}).get("name", "Unknown"),
+                        "profile_picture": (emp_lookup.get(str(w.get("employee_id") or "")) or {}).get("profile_picture"),
+                        "start_date": w.get("start_date"),
+                        "end_date": w.get("end_date"),
+                        "days": w.get("total_days"),
+                        "reason": w.get("reason"),
+                        "status": w.get("status"),
+                    }
+                    for w in pending_wfh[:5]
+                ],
+            }
+
+            # 4. Tickets
+            ticket_filter: Dict[str, Any] = {"is_deleted": {"$ne": True}}
+            if managed_depts_set is not None:
+                scoped_ids = list(emp_lookup.keys())
+                ticket_filter["$or"] = [
+                    {"employee_id": {"$in": scoped_ids}},
+                    {"requester_id": {"$in": scoped_ids}},
+                    {"created_by": {"$in": scoped_ids}},
+                ]
+            open_tickets_count = await tickets_collection.count_documents(
+                {**ticket_filter, "status": "Open"}
+            )
+            in_progress_tickets_count = await tickets_collection.count_documents(
+                {**ticket_filter, "status": "In Progress"}
+            )
+            resolved_tickets_today = await tickets_collection.count_documents(
+                {
+                    **ticket_filter,
+                    "status": {"$in": ["Resolved", "Closed"]},
+                    "resolved_at": {"$gte": today_start_dt},
                 }
+            )
+            recent_tickets_raw = (
+                await tickets_collection.find(
+                    {**ticket_filter, "status": {"$in": ["Open", "In Progress"]}}
+                )
+                .sort("created_at", -1)
+                .limit(5)
+                .to_list(length=5)
+            )
+            recent_tickets = []
+            for t in recent_tickets_raw:
+                created_at = t.get("created_at")
+                requester_id = str(t.get("requester_id") or t.get("created_by") or t.get("employee_id") or "")
+                requester_name = t.get("created_by_name") or ""
+                profile_picture = None
 
-                # 5. Task Analytics
-                tasks_raw = await tasks_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
-                all_tasks = [normalize(t) for t in tasks_raw]
+                if requester_id and requester_id in att_emp_map:
+                    emp = att_emp_map[requester_id]
+                    requester_name = requester_name or emp.get("name") or f"{emp.get('first_name', '')} {emp.get('last_name', '')}".strip()
+                    profile_picture = emp.get("profile_picture")
+                elif requester_id and ObjectId.is_valid(requester_id):
+                    u = await users_collection.find_one({"_id": ObjectId(requester_id)})
+                    if u:
+                        requester_name = requester_name or u.get("name") or u.get("username") or u.get("email") or ""
+                        profile_picture = u.get("profile_picture")
 
-                total_tasks = len(all_tasks)
-                completed_tasks = len([t for t in all_tasks if t.get("status") in ["Completed", "Done"]])
-                in_progress_tasks = len([t for t in all_tasks if t.get("status") == "In Progress"])
-                pending_tasks = len([t for t in all_tasks if t.get("status") in ["Pending", "Todo"]])
-                review_tasks = len([t for t in all_tasks if t.get("status") in ["In Review", "Review"]])
+                recent_tickets.append(
+                    {
+                        "id": str(t["_id"]),
+                        "ticket_number": t.get("ticket_number", ""),
+                        "title": t.get("title") or t.get("subject") or "Untitled Ticket",
+                        "status": t.get("status", "Open"),
+                        "priority": t.get("priority", "Medium"),
+                        "category": t.get("category", ""),
+                        "requester_name": requester_name or "Unknown",
+                        "profile_picture": profile_picture,
+                        "created_at": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at or ""),
+                    }
+                )
 
-                overdue_tasks_count = len([
-                    t for t in all_tasks
-                    if t.get("end_date") and t.get("end_date") < today_str and t.get("status") not in ["Completed", "Done"]
-                ])
-                completion_rate = round((completed_tasks / total_tasks) * 100, 1) if total_tasks > 0 else 0.0
+            tickets_summary = {
+                "open_count": open_tickets_count,
+                "in_progress_count": in_progress_tickets_count,
+                "resolved_today": resolved_tickets_today,
+                "recent_tickets": recent_tickets,
+            }
 
-                status_dist = {
-                    "todo": pending_tasks,
-                    "in_progress": in_progress_tasks,
-                    "in_review": review_tasks,
-                    "completed": completed_tasks
+            # 5. Birthdays (Today)
+            birthdays = []
+            for e in employees:
+                dob_str = e.get("date_of_birth")
+                if dob_str:
+                    try:
+                        dob = datetime.strptime(dob_str, "%Y-%m-%d")
+                        this_year_bday = dob.replace(year=now_utc.year)
+                        if this_year_bday < today_start_dt:
+                            this_year_bday = dob.replace(year=now_utc.year + 1)
+                        days_diff = (this_year_bday - today_start_dt).days
+                        if days_diff == 0:
+                            birthdays.append({
+                                "name": e.get("name"),
+                                "date": this_year_bday.strftime("%b %d"),
+                                "days_until": days_diff,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+            # 6. HR Alerts (Probation Ending, Upcoming Exits, Work Anniversaries)
+            probation_ending = []
+            upcoming_exits = []
+            work_anniversaries = []
+            for e in employees:
+                conf_date = e.get("confirmation_date")
+                if conf_date and e.get("status") == "Active":
+                    try:
+                        conf_dt = datetime.strptime(str(conf_date)[:10], "%Y-%m-%d")
+                        days_remaining = (conf_dt - today_start_dt).days
+                        if 0 <= days_remaining <= 30:
+                            probation_ending.append({
+                                "id": str(e.get("id") or ""),
+                                "name": e.get("name"),
+                                "department": e.get("department"),
+                                "designation": e.get("designation"),
+                                "confirmation_date": str(conf_date)[:10],
+                                "days_remaining": days_remaining,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+                last_day = e.get("last_working_day")
+                if last_day or e.get("status") == "Notice Period":
+                    try:
+                        days_remaining = (
+                            (datetime.strptime(str(last_day)[:10], "%Y-%m-%d") - today_start_dt).days
+                            if last_day
+                            else None
+                        )
+                        if days_remaining is None or 0 <= days_remaining <= 30:
+                            upcoming_exits.append({
+                                "id": str(e.get("id") or ""),
+                                "name": e.get("name"),
+                                "department": e.get("department"),
+                                "designation": e.get("designation"),
+                                "resignation_date": e.get("resignation_date"),
+                                "last_working_day": str(last_day)[:10] if last_day else None,
+                                "days_remaining": days_remaining,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+                doj_str = e.get("date_of_joining")
+                if doj_str:
+                    try:
+                        doj = datetime.strptime(str(doj_str)[:10], "%Y-%m-%d")
+                        this_year_anniv = doj.replace(year=now_utc.year)
+                        if this_year_anniv < today_start_dt:
+                            this_year_anniv = doj.replace(year=now_utc.year + 1)
+                        days_until = (this_year_anniv - today_start_dt).days
+                        years_completed = this_year_anniv.year - doj.year
+                        if 0 <= days_until <= 30 and years_completed >= 1:
+                            work_anniversaries.append({
+                                "name": e.get("name"),
+                                "date": this_year_anniv.strftime("%Y-%m-%d"),
+                                "days_until": days_until,
+                                "years_completed": years_completed,
+                                "profile_picture": e.get("profile_picture"),
+                            })
+                    except Exception:
+                        pass
+
+            alerts_summary = {
+                "probation_ending": sorted(probation_ending, key=lambda x: x["days_remaining"]),
+                "upcoming_exits": sorted(
+                    upcoming_exits,
+                    key=lambda x: x["days_remaining"] if x["days_remaining"] is not None else 999,
+                ),
+                "work_anniversaries": sorted(work_anniversaries, key=lambda x: x["days_until"]),
+            }
+
+            # 7. Upcoming Holidays
+            upcoming_holidays_list = [
+                {
+                    "name": h.get("name"),
+                    "date": h.get("date"),
+                    "days_until": (datetime.strptime(h.get("date"), "%Y-%m-%d") - today_start_dt).days,
+                    "type": h.get("holiday_type"),
                 }
+                for h in upcoming_holidays
+            ]
 
-                prio_counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
-                for t in all_tasks:
-                    p = t.get("priority", "Medium")
-                    if p in prio_counts:
-                        prio_counts[p] += 1
-
-                priority_breakdown = {
-                    "critical": prio_counts["Critical"],
-                    "high": prio_counts["High"],
-                    "medium": prio_counts["Medium"],
-                    "low": prio_counts["Low"]
-                }
-
-                productivity_trends = {
-                    "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-                    "completed": [5, 8, 12, 5, 20, 15, 10],
-                    "created": [10, 12, 15, 8, 12, 10, 5]
-                }
-
-                contributor_map = {}
-                for t in all_tasks:
-                    if t.get("status") in ["Completed", "Done"]:
-                        raw_assignee = t.get("assigned_to")
-                        assignees = raw_assignee if isinstance(raw_assignee, list) else ([raw_assignee] if raw_assignee else [])
-                        for assignee_id in assignees:
-                            if assignee_id not in contributor_map:
-                                contributor_map[assignee_id] = {"count": 0}
-                            contributor_map[assignee_id]["count"] += 1
-
-                top_contributors = []
-                for eid, data in contributor_map.items():
-                    emp = next((e for e in employees if str(e.get("employee_no_id")) == str(eid) or str(e.get("id")) == str(eid)), None)
-                    if emp:
-                        top_contributors.append({
-                            "name": emp.get("name"),
-                            "role": emp.get("designation", "Employee"),
-                            "completed": data["count"],
-                            "efficiency": random.randint(70, 99)
-                        })
-
-                top_contributors.sort(key=lambda x: x["completed"], reverse=True)
-                top_contributors = top_contributors[:5]
-
-                recent_overdue_tasks = []
-                for t in all_tasks:
-                    if t.get("end_date") and t.get("end_date") < today_str and t.get("status") not in ["Completed", "Done"]:
-                        raw_assignee = t.get("assigned_to")
-                        assignee_id = raw_assignee[0] if isinstance(raw_assignee, list) and raw_assignee else (raw_assignee if raw_assignee and not isinstance(raw_assignee, list) else None)
-                        assignee_name = "Unassigned"
-                        if assignee_id:
-                            emp = next((e for e in employees if str(e.get("employee_no_id")) == str(assignee_id) or str(e.get("id")) == str(assignee_id)), None)
-                            if emp:
-                                assignee_name = emp.get("name")
-
-                        recent_overdue_tasks.append({
-                            "id": str(t.get("id", "")),
-                            "title": t.get("task_name"),
-                            "assigned_to": assignee_name,
-                            "due_date": t.get("end_date"),
-                            "priority": t.get("priority")
-                        })
-
-                task_analytics = {
-                    "overview": {
-                        "total_assigned": total_tasks,
-                        "completed": completed_tasks,
-                        "in_progress": in_progress_tasks,
-                        "pending": pending_tasks,
-                        "overdue": overdue_tasks_count,
-                        "completion_rate_percentage": completion_rate
-                    },
-                    "status_distribution": status_dist,
-                    "priority_breakdown": priority_breakdown,
-                    "productivity_trends": productivity_trends,
-                    "top_contributors": top_contributors,
-                    "recent_overdue_tasks": recent_overdue_tasks[:5]
-                }
-
-                # 6. Alerts & Notifications
-                alerts = {"critical": [], "warnings": [], "info": []}
-                overdue_projs = [p for p in projects if p.get("status") == "Active" and p.get("end_date") and p.get("end_date") < today_str]
-                if overdue_projs:
-                    alerts["critical"].append({
-                        "type": "project_overdue", "severity": "critical",
-                        "message": f"{len(overdue_projs)} projects are overdue",
-                        "count": len(overdue_projs), "action_required": True, "link": "/projects"
-                    })
-
-                if pending_leaves:
-                    alerts["critical"].append({
-                        "type": "pending_leave_requests", "severity": "high",
-                        "message": f"{len(pending_leaves)} leave requests pending approval",
-                        "count": len(pending_leaves), "action_required": True, "link": "/leaves"
-                    })
-
-                low_att_emps = [c for c in attendance_concerns if c["concern_level"] == "high"]
-                if low_att_emps:
-                    alerts["warnings"].append({
-                        "type": "low_attendance", "severity": "medium",
-                        "message": f"{len(low_att_emps)} employees with critical attendance issues",
-                        "count": len(low_att_emps), "action_required": False, "link": "/attendance"
-                    })
-
-                # 7. Upcoming Events
-                upcoming_holidays_list = []
-                for h in upcoming_holidays:
-                    upcoming_holidays_list.append({
-                        "name": h.get("name"), "date": h.get("date"),
-                        "days_until": (datetime.strptime(h.get("date"), "%Y-%m-%d") - datetime.strptime(today_str, "%Y-%m-%d")).days,
-                        "type": h.get("holiday_type")
-                    })
-
-                birthdays = []
-                anniversaries = []
-                for e in employees:
-                    dob_str = e.get("date_of_birth")
-                    if dob_str:
-                        try:
-                            dob = datetime.strptime(dob_str, "%Y-%m-%d")
-                            this_year_bday = dob.replace(year=now_utc.year)
-                            if this_year_bday < now_utc.replace(hour=0, minute=0, second=0, microsecond=0):
-                                this_year_bday = dob.replace(year=now_utc.year + 1)
-                            days_diff = (this_year_bday - now_utc.replace(hour=0, minute=0, second=0, microsecond=0)).days
-                            if days_diff == 0:
-                                birthdays.append({
-                                    "name": e.get("name"), "date": this_year_bday.strftime("%b %d"),
-                                    "days_until": days_diff, "profile_picture": e.get("profile_picture")
-                                })
-                        except Exception:
-                            pass
-
-                    doj_str = e.get("date_of_joining")
-                    if doj_str:
-                        try:
-                            doj = datetime.strptime(doj_str, "%Y-%m-%d")
-                            this_year_anniv = doj.replace(year=now_utc.year)
-                            if this_year_anniv < now_utc.replace(hour=0, minute=0, second=0, microsecond=0):
-                                this_year_anniv = doj.replace(year=now_utc.year + 1)
-                            days_diff = (this_year_anniv - now_utc.replace(hour=0, minute=0, second=0, microsecond=0)).days
-                            if 0 <= days_diff <= 30:
-                                anniversaries.append({
-                                    "name": e.get("name"), "date": this_year_anniv.strftime("%Y-%m-%d"),
-                                    "days_until": days_diff, "years_completed": this_year_anniv.year - doj.year,
-                                    "profile_picture": e.get("profile_picture")
-                                })
-                        except Exception:
-                            pass
-
-                upcoming_events = {
-                    "holidays": upcoming_holidays_list,
-                    "birthdays": sorted(birthdays, key=lambda x: x["days_until"]),
-                    "anniversaries": sorted(anniversaries, key=lambda x: x["days_until"])
-                }
-
-                data = {
-                    "type": "admin",
-                    "employee_analytics": employee_analytics,
-                    "attendance_analytics": attendance_analytics,
-                    "leave_analytics": leave_analytics,
-                    "project_analytics": project_analytics,
-                    "task_analytics": task_analytics,
-                    "alerts": alerts,
-                    "upcoming_events": upcoming_events,
-                    "blogs": await DashboardService._get_latest_blogs(1)
-                }
-                return data, None
+            data = {
+                "type": "admin",
+                "today": today_metrics,
+                "month": month_metrics,
+                "year": year_metrics,
+                "leave_requests": leave_requests_summary,
+                "wfh_requests": wfh_requests_summary,
+                "tickets": tickets_summary,
+                "alerts": alerts_summary,
+                "birthdays": sorted(birthdays, key=lambda x: x["days_until"]),
+                "upcoming_holidays": upcoming_holidays_list,
+            }
+            return data, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
