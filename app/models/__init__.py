@@ -11,7 +11,7 @@ from .project import ProjectBase, ProjectCreate, ProjectUpdate, ProjectResponse
 from .holiday import HolidayBase, HolidayCreate, HolidayUpdate, HolidayResponse
 from .asset import AssetCategoryBase, AssetCategoryCreate, AssetCategoryUpdate, AssetCategoryResponse, AssetBase, AssetCreate, AssetUpdate, AssetResponse
 from .blog import BlogBase, BlogCreate, BlogUpdate, BlogResponse
-from .leave import LeaveTypeBase, LeaveTypeCreate, LeaveTypeUpdate, LeaveTypeResponse, LeaveRequestBase, LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveRequestResponse
+from .leave import LeaveTypeBase, LeaveTypeCreate, LeaveTypeUpdate, LeaveTypeResponse, LeaveRequestBase, LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationStatusUpdate, LeaveRequestResponse
 from .task import TaskAttachment, TaskBase, TaskCreate, TaskUpdate, TaskStatusUpdate, EODReportItem, EODReportRequest, TaskResponse
 from .attendance import (
     BreakEntry,
