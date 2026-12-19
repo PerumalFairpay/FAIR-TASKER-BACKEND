@@ -79,7 +79,7 @@ class LeaveRequestService:
                         1 for r in requests
                         if r.get("leave_type_id") == lt_id and r.get("start_date", "").startswith(f"{datetime.utcnow().year}-{datetime.utcnow().month:02d}")
                     ])
-                    total_allowed = lt.get("monthly_allowed", 2)
+                    total_allowed = lt.get("monthly_allowed", 0)
                     monthly_cap_remaining = total_allowed - used
                 else:
                     used = sum([
