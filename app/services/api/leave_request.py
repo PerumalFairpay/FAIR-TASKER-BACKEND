@@ -6,7 +6,9 @@ from app.database import (
     leave_types_collection,
     employees_collection,
     holidays_collection,
-    attendance_collection
+    attendance_collection,
+    leave_comments_collection,
+    users_collection
 )
 from app.models import LeaveRequestCreate, LeaveRequestUpdate
 from app.utils import normalize, get_employee_basic_details, get_company_now
@@ -722,3 +724,99 @@ class LeaveRequestService:
         except Exception as e:
             traceback.print_exc()
             return False, str(e)
+
+    @staticmethod
+    async def get_comments(leave_request_id: str) -> Tuple[Optional[List[dict]], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(leave_request_id):
+                return None, "Invalid leave request ID"
+
+            leave_req = await leave_requests_collection.find_one({
+                "_id": ObjectId(leave_request_id),
+                "is_deleted": {"$ne": True}
+            })
+            if not leave_req:
+                return None, "Leave request not found"
+
+            cursor = leave_comments_collection.find({
+                "leave_request_id": leave_request_id,
+                "is_deleted": {"$ne": True}
+            }).sort("created_at", 1)
+            messages = normalize(await cursor.to_list(length=None))
+
+            sender_ids = [
+                ObjectId(m["sender_id"])
+                for m in messages
+                if m.get("sender_id") and ObjectId.is_valid(m["sender_id"])
+            ]
+            users_map = {}
+            if sender_ids:
+                u_cursor = users_collection.find({"_id": {"$in": sender_ids}, "is_deleted": {"$ne": True}})
+                for u in await u_cursor.to_list(length=None):
+                    users_map[str(u["_id"])] = {
+                        "id": str(u["_id"]),
+                        "name": u.get("name") or u.get("username") or "",
+                        "email": u.get("email"),
+                        "role": u.get("role"),
+                        "profile_picture": u.get("profile_picture")
+                    }
+
+            for m in messages:
+                m["sender"] = users_map.get(m.get("sender_id"))
+
+            return messages, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def add_comment(
+        leave_request_id: str,
+        sender_id: str,
+        message: str,
+        attachments: Optional[List[dict]] = None
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(leave_request_id):
+                return None, "Invalid leave request ID"
+
+            leave_req = await leave_requests_collection.find_one({
+                "_id": ObjectId(leave_request_id),
+                "is_deleted": {"$ne": True}
+            })
+            if not leave_req:
+                return None, "Leave request not found"
+
+            msg_data = {
+                "leave_request_id": leave_request_id,
+                "sender_id": sender_id,
+                "message": message,
+                "attachments": attachments or [],
+                "is_deleted": False,
+                "created_at": datetime.utcnow()
+            }
+
+            result = await leave_comments_collection.insert_one(msg_data)
+            msg_id = str(result.inserted_id)
+
+            await leave_requests_collection.update_one(
+                {"_id": ObjectId(leave_request_id)},
+                {"$set": {"updated_at": datetime.utcnow()}}
+            )
+
+            created_msg = normalize(await leave_comments_collection.find_one({"_id": ObjectId(msg_id)}))
+            if sender_id and ObjectId.is_valid(sender_id):
+                u = await users_collection.find_one({"_id": ObjectId(sender_id), "is_deleted": {"$ne": True}})
+                if u:
+                    created_msg["sender"] = {
+                        "id": str(u["_id"]),
+                        "name": u.get("name") or u.get("username") or "",
+                        "email": u.get("email"),
+                        "role": u.get("role"),
+                        "profile_picture": u.get("profile_picture")
+                    }
+
+            return created_msg, None
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
