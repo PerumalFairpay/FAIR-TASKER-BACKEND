@@ -260,18 +260,36 @@ async def update_leave_status(
     background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user)
 ):
+    allowed_statuses = {"Pending", "Approved", "Rejected", "Cancelled"}
+    if status_update.status not in allowed_statuses:
+        return error_response(
+            message=f"Invalid status. Allowed values: {', '.join(sorted(allowed_statuses))}.",
+            status_code=400
+        )
+
     role_val = current_user.get("role")
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
     user_perms = current_user.get("permissions", [])
     has_leave_access = "leave:access" in user_perms
-    if user_role != "admin" and not has_leave_access:
-        return error_response(message="Only administrators or authorized managers can approve or reject leave requests.", status_code=403)
+    is_manager_or_admin = user_role == "admin" or has_leave_access
 
-    if get_accessible_department_ids(current_user) is not None:
+    existing_leave = None
+    if status_update.status == "Cancelled" and not is_manager_or_admin:
         existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
         if fetch_err or not existing_leave:
             return error_response(message=fetch_err or "Leave request not found", status_code=404)
-        if str(existing_leave.get("employee_id", "")) == str(current_user.get("employee_id", "")):
+        current_emp_id = str(current_user.get("employee_id", ""))
+        if not current_emp_id or str(existing_leave.get("employee_id", "")) != current_emp_id:
+            return error_response(message="You can only cancel your own leave requests.", status_code=403)
+        if existing_leave.get("status") != "Pending":
+            return error_response(message="Only pending leave requests can be cancelled by employees.", status_code=400)
+    elif not is_manager_or_admin:
+        return error_response(message="Only administrators or authorized managers can approve or reject leave requests.", status_code=403)
+    elif get_accessible_department_ids(current_user) is not None:
+        existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+        if fetch_err or not existing_leave:
+            return error_response(message=fetch_err or "Leave request not found", status_code=404)
+        if status_update.status != "Cancelled" and str(existing_leave.get("employee_id", "")) == str(current_user.get("employee_id", "")):
             return error_response(message="You cannot approve or reject your own leave request.", status_code=403)
         emp_dept_id = (existing_leave.get("employee_details") or {}).get("department_id")
         if not can_access_department(current_user, emp_dept_id):
@@ -304,8 +322,8 @@ async def update_leave_status(
         )
 
         normalized_status = (status_update.status or "").strip().lower()
-        if normalized_status in ("approved", "rejected"):
-            status_label = "Approved" if normalized_status == "approved" else "Rejected"
+        if normalized_status in ("approved", "rejected", "cancelled"):
+            status_label = normalized_status.capitalize()
             notif_body = (
                 f"Your {lt_details.get('name')} request ({data.get('start_date')} to {data.get('end_date')}) "
                 f"has been {status_label.lower()}."
