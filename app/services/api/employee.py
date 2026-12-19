@@ -44,8 +44,23 @@ class EmployeeService:
             desig = await departments_collection.find_one({"_id": ObjectId(desig_id), "is_deleted": {"$ne": True}})
             if not desig:
                 return "Designation not found"
-            if dept_id and str(desig.get("parent_id")) != str(dept_id):
-                return "Designation does not belong to the selected department"
+            if dept_id:
+                current = desig
+                visited = set()
+                belongs = False
+                while current and current.get("parent_id"):
+                    parent_id = str(current.get("parent_id"))
+                    if parent_id == str(dept_id):
+                        belongs = True
+                        break
+                    if parent_id in visited or not ObjectId.is_valid(parent_id):
+                        break
+                    visited.add(parent_id)
+                    current = await departments_collection.find_one(
+                        {"_id": ObjectId(parent_id), "is_deleted": {"$ne": True}}
+                    )
+                if not belongs:
+                    return "Designation does not belong to the selected department"
             data["designation"] = desig.get("name")
 
         return None
