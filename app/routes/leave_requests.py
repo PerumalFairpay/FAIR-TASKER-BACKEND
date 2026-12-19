@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, BackgroundTasks
 from typing import Optional, List
 from datetime import datetime
-from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate
+from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationStatusUpdate
 from app.services.api.leave_request import LeaveRequestService
 from app.database import employees_collection
 from app.helper.response_helper import success_response, error_response
@@ -408,3 +408,116 @@ async def add_leave_request_comment(
         status_code=201,
         data=created_msg
     )
+
+
+@router.post("/{leave_request_id}/compensate")
+async def submit_leave_compensation(
+    leave_request_id: str,
+    compensation_date: str = Form(...),
+    compensation_notes: Optional[str] = Form(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Employee submits compensation details for a permission/leave request."""
+    existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+    if fetch_err or not existing_leave:
+        return error_response(message=fetch_err or "Leave request not found", status_code=404)
+
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    current_emp_id = str(current_user.get("employee_id", ""))
+    if user_role != "admin" and (not current_emp_id or str(existing_leave.get("employee_id", "")) != current_emp_id):
+        return error_response(message="You can only submit compensation for your own leave requests.", status_code=403)
+
+    data, error = await LeaveRequestService.submit_compensation(
+        leave_request_id=leave_request_id,
+        compensation_date=compensation_date,
+        compensation_notes=compensation_notes,
+    )
+    if error:
+        if "not found" in error.lower() or "invalid" in error.lower():
+            status_code = 404
+        elif "does not require" in error.lower() or "already compensated" in error.lower() or "only be submitted" in error.lower():
+            status_code = 400
+        else:
+            status_code = 500
+        return error_response(message=error, status_code=status_code)
+
+    lt_details = data.get("leave_type_details") or {}
+    emp_details = data.get("employee_details") or {}
+    NotificationHelper.trigger_role_notification(
+        roles=["admin"],
+        title="Compensation Submitted",
+        body=f"{emp_details.get('name', 'An employee')} submitted compensation for {lt_details.get('name', 'Leave')} (Date: {compensation_date}).",
+        notification_type="leave_compensation_submitted",
+        data={
+            "leave_request_id": str(data.get("id") or data.get("_id", leave_request_id)),
+            "compensation_status": "Submitted",
+        },
+        url="/leave-management/request",
+    )
+
+    return success_response(message="Compensation submitted successfully", data=data)
+
+
+@router.patch("/{leave_request_id}/compensate-status")
+async def update_leave_compensation_status(
+    leave_request_id: str,
+    status_update: LeaveCompensationStatusUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    """Admin or authorized manager approves or rejects a submitted compensation."""
+    if status_update.status not in ("Approved", "Rejected"):
+        return error_response(message="Invalid status. Allowed values: Approved, Rejected.", status_code=400)
+
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    user_perms = current_user.get("permissions", [])
+    has_leave_access = "leave:access" in user_perms
+    if user_role != "admin" and not has_leave_access:
+        return error_response(message="Only administrators or authorized managers can verify compensation.", status_code=403)
+
+    existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+    if fetch_err or not existing_leave:
+        return error_response(message=fetch_err or "Leave request not found", status_code=404)
+
+    if get_accessible_department_ids(current_user) is not None:
+        if str(existing_leave.get("employee_id", "")) == str(current_user.get("employee_id", "")):
+            return error_response(message="You cannot verify your own compensation.", status_code=403)
+        emp_dept_id = (existing_leave.get("employee_details") or {}).get("department_id")
+        if not can_access_department(current_user, emp_dept_id):
+            return error_response(message="You can only manage leave requests for your assigned departments.", status_code=403)
+
+    data, error = await LeaveRequestService.update_compensation_status(
+        leave_request_id=leave_request_id,
+        status=status_update.status,
+        rejection_reason=status_update.rejection_reason,
+    )
+    if error:
+        if "not found" in error.lower() or "invalid" in error.lower():
+            status_code = 404
+        else:
+            status_code = 500
+        return error_response(message=error, status_code=status_code)
+
+    is_approved = status_update.status == "Approved"
+
+    emp_details = data.get("employee_details") or {}
+    lt_details = data.get("leave_type_details") or {}
+    notif_body = f"Your compensation for {lt_details.get('name', 'Leave')} has been {status_update.status.lower()}."
+    if not is_approved and status_update.rejection_reason:
+        notif_body += f" Reason: {status_update.rejection_reason}"
+
+    NotificationHelper.trigger_employee_notification(
+        employee_id=str(data.get("employee_id", "")) or None,
+        email=emp_details.get("email"),
+        title=f"Compensation {status_update.status}",
+        body=notif_body,
+        notification_type=f"leave_compensation_{status_update.status.lower()}",
+        data={
+            "leave_request_id": str(data.get("id") or data.get("_id", leave_request_id)),
+            "compensation_status": status_update.status,
+        },
+        url="/leave-management/request",
+    )
+
+    return success_response(message=f"Compensation {status_update.status.lower()} successfully", data=data)

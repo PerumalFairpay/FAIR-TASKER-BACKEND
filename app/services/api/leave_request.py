@@ -820,3 +820,56 @@ class LeaveRequestService:
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
+
+    @staticmethod
+    async def submit_compensation(
+        leave_request_id: str,
+        compensation_date: str,
+        compensation_notes: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+            if fetch_err or not existing_leave:
+                return None, fetch_err or "Leave request not found"
+
+            lt_details = existing_leave.get("leave_type_details") or {}
+            if not lt_details.get("requires_compensation"):
+                return None, "This leave type does not require compensation."
+
+            if existing_leave.get("is_compensated"):
+                return None, "This leave request is already compensated."
+
+            if existing_leave.get("status") not in ("Pending", "Approved"):
+                return None, "Compensation can only be submitted for pending or approved requests."
+
+            update_data = LeaveRequestUpdate(
+                compensation_status="Submitted",
+                compensation_date=compensation_date,
+                compensation_notes=compensation_notes,
+                compensation_rejection_reason=None,
+            )
+            return await LeaveRequestService.update(leave_request_id, update_data)
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def update_compensation_status(
+        leave_request_id: str,
+        status: str,
+        rejection_reason: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if status not in ("Approved", "Rejected"):
+                return None, "Invalid status. Allowed values: Approved, Rejected."
+
+            is_approved = status == "Approved"
+            update_data = LeaveRequestUpdate(
+                compensation_status=status,
+                is_compensated=is_approved,
+                compensation_rejection_reason=rejection_reason if not is_approved else None,
+            )
+            return await LeaveRequestService.update(leave_request_id, update_data)
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)

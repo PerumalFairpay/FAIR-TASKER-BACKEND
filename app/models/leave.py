@@ -69,6 +69,10 @@ class LeaveRequestBase(BaseModel):
     is_show: bool = False
     rejection_reason: Optional[str] = None
     is_compensated: bool = False
+    compensation_status: Optional[str] = None  # "Submitted", "Approved", "Rejected"
+    compensation_date: Optional[str] = None
+    compensation_notes: Optional[str] = None
+    compensation_rejection_reason: Optional[str] = None
 
 class LeaveRequestCreate(LeaveRequestBase):
     pass
@@ -93,11 +97,19 @@ class LeaveRequestUpdate(BaseModel):
     is_show: Optional[bool] = None
     rejection_reason: Optional[str] = None
     is_compensated: Optional[bool] = None
+    compensation_status: Optional[str] = None
+    compensation_date: Optional[str] = None
+    compensation_notes: Optional[str] = None
+    compensation_rejection_reason: Optional[str] = None
 
 class LeaveRequestStatusUpdate(BaseModel):
     status: str
     approved_reason: Optional[str] = None
     is_show: Optional[bool] = False
+    rejection_reason: Optional[str] = None
+
+class LeaveCompensationStatusUpdate(BaseModel):
+    status: str  # "Approved" or "Rejected"
     rejection_reason: Optional[str] = None
 
 class LeaveRequestResponse(LeaveRequestBase):
