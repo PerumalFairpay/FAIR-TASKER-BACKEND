@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, BackgroundTasks
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime
 from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate
 from app.services.api.leave_request import LeaveRequestService
 from app.database import employees_collection
 from app.helper.response_helper import success_response, error_response
-from app.helper.file_handler import save_upload_file
+from app.helper.file_handler import save_upload_file, file_handler
 from app.services.leave_email_service import send_leave_application_email, send_leave_status_email
 from app.services.notification_helper import NotificationHelper
 from app.auth import verify_token, get_current_user
@@ -341,3 +341,52 @@ async def delete_leave_request(leave_request_id: str):
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
     return success_response(message="Leave request deleted successfully", data=[])
+
+
+@router.get("/{leave_request_id}/comments")
+async def get_leave_request_comments(leave_request_id: str):
+    """Fetch comments for a leave request."""
+    comments, error = await LeaveRequestService.get_comments(leave_request_id)
+    if error:
+        status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
+        return error_response(message=error, status_code=status_code)
+    return success_response(message="Comments fetched successfully", data=comments)
+
+
+@router.post("/{leave_request_id}/comments")
+async def add_leave_request_comment(
+    leave_request_id: str,
+    message: str = Form(..., description="Comment text"),
+    attachments: Optional[List[UploadFile]] = File(None, description="Optional comment attachments"),
+    current_user: dict = Depends(get_current_user)
+):
+    """Post a comment on a leave request."""
+    sender_id = str(current_user.get("id") or current_user.get("_id") or "")
+
+    attachment_records = []
+    if attachments:
+        for file in attachments:
+            if hasattr(file, "filename") and file.filename:
+                uploaded = await file_handler.upload_file(file, subfolder="leave")
+                attachment_records.append({
+                    "document_name": file.filename,
+                    "document_proof": uploaded["url"],
+                    "file_type": getattr(file, "content_type", None),
+                    "file_size": getattr(file, "size", None)
+                })
+
+    created_msg, error = await LeaveRequestService.add_comment(
+        leave_request_id=leave_request_id,
+        sender_id=sender_id,
+        message=message,
+        attachments=attachment_records
+    )
+    if error:
+        status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
+        return error_response(message=error, status_code=status_code)
+
+    return success_response(
+        message="Comment posted successfully",
+        status_code=201,
+        data=created_msg
+    )
