@@ -111,11 +111,24 @@ async def seed():
         {"$set": {"is_deleted": True, "deleted_at": now}}
     )
 
-    # 4. Link all view permissions to 'admin' role
+    # 4. Ensure 'admin' role exists and link all view permissions to it
     admin_role = await roles_collection.find_one({
         "name": {"$regex": "^admin$", "$options": "i"},
         "is_deleted": {"$ne": True}
     })
+
+    if not admin_role:
+        new_admin_role = {
+            "name": "admin",
+            "description": "Administrator with full access",
+            "is_deleted": False,
+            "deleted_at": None,
+            "created_at": now,
+            "updated_at": now
+        }
+        res = await roles_collection.insert_one(new_admin_role)
+        admin_role = {"_id": res.inserted_id}
+        print(f"\nCreated Admin role ({res.inserted_id}).")
 
     if admin_role:
         admin_role_id = str(admin_role["_id"])
