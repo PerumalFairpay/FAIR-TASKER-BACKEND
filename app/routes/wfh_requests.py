@@ -70,6 +70,44 @@ async def create_wfh_request(
 
 
 @router.get(
+    "/my",
+    summary="List My WFH Requests",
+    description="Retrieves the logged-in user's own WFH requests.",
+)
+async def get_my_wfh_requests(
+    status: Optional[str] = Query(None, description="Filter by status: 'All', 'Pending', 'Approved', 'Rejected'"),
+    page: int = Query(1, ge=1, description="Page number"),
+    limit: int = Query(10, ge=1, le=100, description="Items per page"),
+    current_user: dict = Depends(get_current_user)
+):
+    target_emp_id = current_user.get("employee_id") or current_user.get("id")
+    result, error = await WFHRequestService.get_all(
+        employee_id=str(target_emp_id) if target_emp_id else None,
+        status=status,
+        page=page,
+        limit=limit
+    )
+    if error:
+        return error_response(message=error, status_code=500)
+
+    items = result.get("data", [])
+    for item in items:
+        if not item.get("is_show"):
+            item.pop("approved_reason", None)
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "success": True,
+            "message": "WFH requests retrieved successfully",
+            "data": normalize(items),
+            "meta": normalize(result.get("meta", {})),
+            "metrics": normalize(result.get("metrics", {}))
+        }
+    )
+
+
+@router.get(
     "/all",
     summary="List WFH Requests with Metrics",
     description="Retrieves a list of WFH requests along with summary metrics (total, pending, approved, rejected). If called by an Employee, it automatically restricts results to their own requests. Admins and HR can see all or filter by employee.",
@@ -106,6 +144,10 @@ async def get_wfh_requests(
     records = normalize(items)
     if user_role != "employee":
         records = await filter_records_by_managed_departments(current_user, records)
+        if user_role != "admin":
+            own_emp_id = str(current_user.get("employee_id") or "")
+            if own_emp_id:
+                records = [r for r in records if str(r.get("employee_id", "")) != own_emp_id]
 
     return JSONResponse(
         status_code=200,
