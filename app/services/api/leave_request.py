@@ -851,7 +851,7 @@ class LeaveRequestService:
                         "compensation_date": compensation_date,
                         "compensation_notes": compensation_notes,
                         "compensation_rejection_reason": None,
-                        "updated_at": datetime.now(timezone.utc),
+                        "updated_at": datetime.utcnow(),
                     }
                 },
             )

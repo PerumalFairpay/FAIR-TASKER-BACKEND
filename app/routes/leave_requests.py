@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, BackgroundTasks
+from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
 from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationStatusUpdate
@@ -481,11 +482,15 @@ async def add_leave_request_comment(
     )
 
 
+class SubmitCompensationRequest(BaseModel):
+    compensation_date: str
+    compensation_notes: Optional[str] = None
+
+
 @router.post("/{leave_request_id}/compensate")
 async def submit_leave_compensation(
     leave_request_id: str,
-    compensation_date: str = Form(...),
-    compensation_notes: Optional[str] = Form(None),
+    payload: SubmitCompensationRequest,
     current_user: dict = Depends(get_current_user)
 ):
     """Employee submits compensation details for a permission/leave request."""
@@ -501,8 +506,8 @@ async def submit_leave_compensation(
 
     data, error = await LeaveRequestService.submit_compensation(
         leave_request_id=leave_request_id,
-        compensation_date=compensation_date,
-        compensation_notes=compensation_notes,
+        compensation_date=payload.compensation_date,
+        compensation_notes=payload.compensation_notes,
     )
     if error:
         if "not found" in error.lower() or "invalid" in error.lower():
@@ -518,7 +523,7 @@ async def submit_leave_compensation(
     NotificationHelper.trigger_role_notification(
         roles=["admin"],
         title="Compensation Submitted",
-        body=f"{emp_details.get('name', 'An employee')} submitted compensation for {lt_details.get('name', 'Leave')} (Date: {compensation_date}).",
+        body=f"{emp_details.get('name', 'An employee')} submitted compensation for {lt_details.get('name', 'Leave')} (Date: {payload.compensation_date}).",
         notification_type="leave_compensation_submitted",
         data={
             "leave_request_id": str(data.get("id") or data.get("_id", leave_request_id)),
