@@ -185,6 +185,12 @@ async def get_attendance_metrics(
             status_code=403,
         )
 
+    managed_department_ids = (
+        current_user.get("managed_department_ids") or []
+        if user_role == "manager" and not department
+        else None
+    )
+
     data, error = await AttendanceService.get_metrics(
         month=month,
         employee_id=employee_id,
@@ -192,6 +198,7 @@ async def get_attendance_metrics(
         department=department,
         include_year=include_year,
         scope="admin",
+        managed_department_ids=managed_department_ids,
     )
     if error:
         return error_response(message=f"Server Error: {error}", status_code=500)

@@ -767,6 +767,7 @@ class AttendanceService:
         department: Optional[str] = None,
         include_year: bool = True,
         scope: str = "admin",
+        managed_department_ids: Optional[List[str]] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         """Compute today, selected month, and optional year-to-date attendance metrics."""
         try:
@@ -783,6 +784,15 @@ class AttendanceService:
                 employee_id=employee_id,
                 department=department,
             )
+
+            if managed_department_ids is not None:
+                allowed_depts = {str(d) for d in managed_department_ids}
+                emp_map = {
+                    eid: edoc for eid, edoc in emp_map.items()
+                    if str(edoc.get("department_id") or edoc.get("department") or "") in allowed_depts
+                }
+                candidate_ids = list(emp_map.keys())
+                active_headcount = len(emp_map)
 
             if scope == "self" and active_headcount == 0:
                 total_employees = 1
