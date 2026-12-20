@@ -842,13 +842,20 @@ class LeaveRequestService:
             if existing_leave.get("status") not in ("Pending", "Approved"):
                 return None, "Compensation can only be submitted for pending or approved requests."
 
-            update_data = LeaveRequestUpdate(
-                compensation_status="Submitted",
-                compensation_date=compensation_date,
-                compensation_notes=compensation_notes,
-                compensation_rejection_reason=None,
+            await leave_requests_collection.update_one(
+                {"_id": ObjectId(leave_request_id)},
+                {
+                    "$set": {
+                        "is_compensated": True,
+                        "compensation_status": "Pending",
+                        "compensation_date": compensation_date,
+                        "compensation_notes": compensation_notes,
+                        "compensation_rejection_reason": None,
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                },
             )
-            return await LeaveRequestService.update(leave_request_id, update_data)
+            return await LeaveRequestService.get(leave_request_id)
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
