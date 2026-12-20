@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 from app.services.api.user import UserService
 from app.services.api.permission import PermissionService
 from app.models import UserPermissionUpdate
-from app.models.user import UserManagedDepartmentsUpdate
+from app.models.user import UserManagedDepartmentsUpdate, UserUpdate
 from app.helper.response_helper import success_response, error_response
 from app.auth import verify_token, get_current_user
 from typing import Optional
@@ -112,6 +112,17 @@ async def get_user(user_id: str):
         return error_response(message=error, status_code=status_code)
     return success_response(
         message="User fetched successfully",
+        data=user
+    )
+
+@router.put("/{user_id}")
+async def update_user(user_id: str, payload: UserUpdate):
+    user, error = await UserService.update(user_id, payload.model_dump(exclude_unset=True))
+    if error:
+        status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else (400 if "already" in error.lower() else 500)
+        return error_response(message=error, status_code=status_code)
+    return success_response(
+        message="User updated successfully",
         data=user
     )
 

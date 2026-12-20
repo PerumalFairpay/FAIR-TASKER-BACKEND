@@ -19,6 +19,13 @@ class UserBase(BaseModel):
 class UserCreate(UserBase):
     password: str
 
+class UserUpdate(BaseModel):
+    name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    mobile: Optional[str] = None
+    role_id: Optional[str] = None
+    status: Optional[str] = None
+
 class UserLogin(BaseModel):
     email: EmailStr
     password: str

@@ -151,6 +151,69 @@ class UserService:
             return None, str(e)
 
     @staticmethod
+    async def update(user_id: str, data: dict) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            if not ObjectId.is_valid(user_id):
+                return None, "Invalid user ID"
+
+            user = await users_collection.find_one({
+                "_id": ObjectId(user_id),
+                "is_deleted": {"$ne": True}
+            })
+            if not user:
+                return None, "User not found"
+
+            update_fields = {k: v for k, v in data.items() if v is not None}
+            if not update_fields:
+                return await UserService.get(user_id)
+
+            if "email" in update_fields and update_fields["email"] != user.get("email"):
+                existing = await users_collection.find_one({
+                    "email": update_fields["email"],
+                    "_id": {"$ne": ObjectId(user_id)},
+                    "is_deleted": {"$ne": True}
+                })
+                if existing:
+                    return None, "Email already in use"
+
+            if "role_id" in update_fields and ObjectId.is_valid(str(update_fields["role_id"])):
+                role_doc = await roles_collection.find_one({"_id": ObjectId(str(update_fields["role_id"]))})
+                if role_doc:
+                    update_fields["role"] = role_doc.get("name", update_fields.get("role", user.get("role")))
+            elif "role" in update_fields:
+                role_doc = await roles_collection.find_one({"name": update_fields["role"]})
+                if role_doc:
+                    update_fields["role_id"] = str(role_doc["_id"])
+
+            update_fields["updated_at"] = datetime.utcnow()
+            await users_collection.update_one(
+                {"_id": ObjectId(user_id)},
+                {"$set": update_fields}
+            )
+
+            # Sync shared fields to linked employee record
+            emp_sync_fields = {
+                k: v for k, v in update_fields.items()
+                if k in ("name", "email", "mobile", "role", "role_id", "status", "updated_at")
+            }
+            if emp_sync_fields:
+                emp_filter = None
+                if user.get("employee_id") and ObjectId.is_valid(str(user["employee_id"])):
+                    emp_filter = {"_id": ObjectId(str(user["employee_id"])), "is_deleted": {"$ne": True}}
+                elif user.get("employee_no_id"):
+                    emp_filter = {"employee_no_id": user["employee_no_id"], "is_deleted": {"$ne": True}}
+                elif user.get("email"):
+                    emp_filter = {"email": user["email"], "is_deleted": {"$ne": True}}
+
+                if emp_filter:
+                    await employees_collection.update_one(emp_filter, {"$set": emp_sync_fields})
+
+            return await UserService.get(user_id)
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
     async def delete(user_id: str) -> Tuple[bool, Optional[str]]:
         try:
             if not ObjectId.is_valid(user_id):
