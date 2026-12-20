@@ -55,6 +55,9 @@ async def filter_records_by_managed_departments(
         {"_id": 1},
     ).to_list(length=None)
     allowed_emp_ids = {str(e["_id"]) for e in dept_emps}
+    own_emp_id = current_user.get("employee_id")
+    if own_emp_id:
+        allowed_emp_ids.add(str(own_emp_id))
 
     return [
         r for r in records
