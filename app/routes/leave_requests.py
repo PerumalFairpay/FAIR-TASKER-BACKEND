@@ -100,6 +100,73 @@ async def create_leave_request(
     return success_response(message="Leave request submitted successfully", data=data, status_code=201)
 
 
+@router.get("/my")
+async def get_my_leave_requests(
+    status: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    target_emp_id = current_user.get("employee_id")
+    if not target_emp_id:
+        emp_no_id = current_user.get("employee_no_id")
+        if emp_no_id:
+            employee = await employees_collection.find_one({"employee_no_id": emp_no_id, "is_deleted": {"$ne": True}})
+            if employee:
+                target_emp_id = str(employee["_id"])
+
+    if not target_emp_id:
+        return success_response(
+            message="Leave requests fetched successfully",
+            data=[],
+            meta={
+                "current_page": page or 1,
+                "total_pages": 0,
+                "total_items": 0,
+                "limit": limit or 10,
+                "page": page or 1,
+                "balances": []
+            }
+        )
+
+    data, total_items, error = await LeaveRequestService.list(
+        employee_id=str(target_emp_id),
+        status=status,
+        page=page,
+        limit=limit
+    )
+    if error:
+        return error_response(message=f"Failed to fetch leave requests: {error}", status_code=500)
+
+    for item in data or []:
+        if not item.get("is_show"):
+            item.pop("approved_reason", None)
+
+    if limit and limit > 0:
+        current_p = page if (page and page > 0) else 1
+        total_pages = (total_items + limit - 1) // limit
+        meta = {
+            "current_page": current_p,
+            "page": current_p,
+            "total_pages": total_pages,
+            "total_items": total_items,
+            "limit": limit
+        }
+    else:
+        meta = {
+            "current_page": 1,
+            "page": 1,
+            "total_pages": 1 if total_items > 0 else 0,
+            "total_items": total_items,
+            "limit": total_items
+        }
+
+    balances = await LeaveRequestService.get_employee_leave_balances(str(target_emp_id))
+    meta["balances"] = balances
+
+    return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
+
+
 @router.get("/all")
 async def get_leave_requests(
     id: Optional[str] = None,
@@ -143,6 +210,10 @@ async def get_leave_requests(
 
     if user_role != "employee":
         data = await filter_records_by_managed_departments(current_user, data or [])
+        if user_role != "admin":
+            own_emp_id = str(current_user.get("employee_id") or "")
+            if own_emp_id:
+                data = [r for r in data if str(r.get("employee_id", "")) != own_emp_id]
 
     # Compute pagination meta
     meta: dict = {}
