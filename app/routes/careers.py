@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 from bson import ObjectId
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, BackgroundTasks
 from app.auth import get_current_user
 from app.database import (
     job_postings_collection,
@@ -10,6 +10,7 @@ from app.database import (
     departments_collection,
 )
 from app.helper.response_helper import success_response, error_response
+from app.services.career_email_service import send_job_application_confirmation_email
 from app.models.career import (
     JobPostingCreate,
     JobPostingUpdate,
@@ -109,7 +110,7 @@ async def get_open_job(job_id: str):
 
 
 @router.post("/jobs/{job_id}/apply", summary="Submit Job Application", status_code=201)
-async def apply_for_job(job_id: str, payload: JobApplicationCreate):
+async def apply_for_job(job_id: str, payload: JobApplicationCreate, background_tasks: BackgroundTasks):
     oid = _parse_object_id(job_id)
     if not oid:
         return error_response(message="Invalid job ID", status_code=400)
@@ -170,6 +171,16 @@ async def apply_for_job(job_id: str, payload: JobApplicationCreate):
     app_doc["attachment_ids"] = attachment_ids
     response_data = _serialize_doc(app_doc)
     response_data["attachments"] = saved_attachments
+
+    background_tasks.add_task(
+        send_job_application_confirmation_email,
+        candidate_name=payload.applicant_name,
+        candidate_email=payload.email,
+        job_title=job.get("title", "Open Position"),
+        location=job.get("location"),
+        employment_type=job.get("employment_type"),
+        application_id=application_id,
+    )
 
     return success_response(data=response_data, message="Application submitted successfully", status_code=201)
 
