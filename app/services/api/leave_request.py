@@ -832,12 +832,18 @@ class LeaveRequestService:
                 return None, "Invalid status. Allowed values: Approved, Rejected."
 
             is_approved = status == "Approved"
-            update_data = LeaveRequestUpdate(
-                compensation_status=status,
-                is_compensated=is_approved,
-                compensation_rejection_reason=rejection_reason if not is_approved else None,
+            await leave_requests_collection.update_one(
+                {"_id": ObjectId(leave_request_id)},
+                {
+                    "$set": {
+                        "compensation_status": status,
+                        "is_compensated": is_approved,
+                        "compensation_rejection_reason": rejection_reason if not is_approved else None,
+                        "updated_at": datetime.utcnow(),
+                    }
+                },
             )
-            return await LeaveRequestService.update(leave_request_id, update_data)
+            return await LeaveRequestService.get(leave_request_id)
         except Exception as e:
             traceback.print_exc()
             return None, str(e)
