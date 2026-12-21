@@ -85,3 +85,50 @@ def send_job_application_confirmation_email(
     subject = f"Application Received: {job_title} - FairPAY"
     html_body = _get_base_template(content, "Application Confirmation")
     return gmail_helper.send_email(to_email=candidate_email, subject=subject, body=html_body, is_html=True)
+
+
+def send_application_status_update_email(
+    candidate_name: str,
+    candidate_email: str,
+    job_title: str,
+    new_status: str,
+    application_id: Optional[str] = None,
+) -> bool:
+    """Send an email to the candidate when their application stage/status changes."""
+    if not candidate_email:
+        return False
+
+    status_label = (new_status or "").replace("_", " ").title()
+    normalized = (new_status or "").strip().lower()
+
+    status_messages = {
+        "shortlisted": "Congratulations! Your application has been shortlisted for the next stage.",
+        "interview": "Good news! Your application has moved to the interview stage. Our team will contact you with the schedule.",
+        "offered": "Congratulations! We are excited to extend an offer for this position. Our HR team will reach out with details.",
+        "hired": "Welcome aboard! Your application status has been updated to Hired.",
+        "rejected": "Thank you for your interest in FairPAY Tech Works. Unfortunately, we will not be moving forward with your application at this time.",
+    }
+    status_note = status_messages.get(
+        normalized,
+        f"Your application status has been updated to <strong>{status_label}</strong>.",
+    )
+
+    ref_row = (
+        f'<div class="info-row"><span class="info-label">Reference ID:</span> {application_id}</div>'
+        if application_id else ""
+    )
+
+    content = f"""
+    <p>Hi {candidate_name},</p>
+    <p>{status_note}</p>
+    <div class="info-card">
+        <div class="info-row"><span class="info-label">Position:</span> {job_title}</div>
+        <div class="info-row"><span class="info-label">Status:</span> <strong>{status_label}</strong></div>
+        {ref_row}
+    </div>
+    <p>Best regards,<br/>FairPAY Hiring Team</p>
+    """
+
+    subject = f"Application Update ({status_label}): {job_title} - FairPAY"
+    html_body = _get_base_template(content, "Application Status Update")
+    return gmail_helper.send_email(to_email=candidate_email, subject=subject, body=html_body, is_html=True)

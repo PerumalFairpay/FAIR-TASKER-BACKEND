@@ -10,7 +10,10 @@ from app.database import (
     departments_collection,
 )
 from app.helper.response_helper import success_response, error_response
-from app.services.career_email_service import send_job_application_confirmation_email
+from app.services.career_email_service import (
+    send_job_application_confirmation_email,
+    send_application_status_update_email,
+)
 from app.models.career import (
     JobPostingCreate,
     JobPostingUpdate,
@@ -350,6 +353,7 @@ async def get_application_details(
 async def update_application_status(
     application_id: str,
     payload: JobApplicationStatusUpdate,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
 ):
     oid = _parse_object_id(application_id)
@@ -371,5 +375,21 @@ async def update_application_status(
     )
     if not res:
         return error_response(message="Application not found", status_code=404)
+
+    job_title = "Open Position"
+    job_oid = _parse_object_id(str(res.get("job_id") or ""))
+    if job_oid:
+        job_doc = await job_postings_collection.find_one({"_id": job_oid}, {"title": 1})
+        if job_doc and job_doc.get("title"):
+            job_title = job_doc["title"]
+
+    background_tasks.add_task(
+        send_application_status_update_email,
+        candidate_name=res.get("applicant_name", "Candidate"),
+        candidate_email=res.get("email", ""),
+        job_title=job_title,
+        new_status=payload.status,
+        application_id=application_id,
+    )
 
     return success_response(data=_serialize_doc(res), message="Application status updated successfully")
