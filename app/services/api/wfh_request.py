@@ -59,7 +59,7 @@ class WFHRequestService:
                 if end_dt.date() < start_dt.date():
                     return None, "End date cannot be earlier than start date."
                 calc_days = float((end_dt.date() - start_dt.date()).days + 1)
-                total_days = request_data.total_days or calc_days
+                total_days = calc_days
                 end_date_val = request_data.end_date
             else:
                 end_date_val = None
