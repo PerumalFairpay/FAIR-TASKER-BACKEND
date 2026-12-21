@@ -84,7 +84,8 @@ def send_job_application_confirmation_email(
 
     subject = f"Application Received: {job_title} - FairPAY"
     html_body = _get_base_template(content, "Application Confirmation")
-    return gmail_helper.send_email(to_email=candidate_email, subject=subject, body=html_body, is_html=True)
+    gmail_helper.send_email(to=candidate_email, subject=subject, body_html=html_body)
+    return True
 
 
 def send_application_status_update_email(
@@ -131,4 +132,5 @@ def send_application_status_update_email(
 
     subject = f"Application Update ({status_label}): {job_title} - FairPAY"
     html_body = _get_base_template(content, "Application Status Update")
-    return gmail_helper.send_email(to_email=candidate_email, subject=subject, body=html_body, is_html=True)
+    gmail_helper.send_email(to=candidate_email, subject=subject, body_html=html_body)
+    return True
