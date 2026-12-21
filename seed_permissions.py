@@ -24,8 +24,6 @@ PERMISSIONS_DATA = [
     {"code": "attendance:view", "name": "View Attendance", "module": "Attendance", "description": "Can view all employees' attendance logs and history"},
     {"code": "my_attendance:view", "name": "View My Attendance", "module": "Attendance", "description": "Can view own attendance logs and history"},
     {"code": "attendance:access", "name": "Attendance Access (Manage)", "module": "Attendance", "description": "Can manage and review attendance and overtime requests"},
-    {"code": "leave:view", "name": "View Leaves", "module": "Leave", "description": "Can view leave history and leave balances"},
-    {"code": "leave:access", "name": "Leave Access (Manage)", "module": "Leave", "description": "Can manage and configure leave types and rules"},
     {"code": "own_leave:view", "name": "View Own Leaves", "module": "Leave", "description": "Can view own leave requests and balances"},
     {"code": "all_leave:view", "name": "View All Leaves", "module": "Leave", "description": "Can view all team leave requests"},
     {"code": "all_leave:access", "name": "All Leave Access (Manage)", "module": "Leave", "description": "Can approve, reject, and manage all team leave requests"},
@@ -41,8 +39,6 @@ PERMISSIONS_DATA = [
     {"code": "settings:view", "name": "View Settings", "module": "Settings", "description": "Can view general organization settings"},
     {"code": "role:view", "name": "View Roles", "module": "Role", "description": "Can view roles and permissions configuration"},
     {"code": "user:view", "name": "View Users", "module": "User", "description": "Can view and manage user accounts"},
-    {"code": "wfh:view", "name": "View WFH", "module": "WFH", "description": "Can view Work From Home requests and logs"},
-    {"code": "wfh:access", "name": "WFH Access (Manage)", "module": "WFH", "description": "Can review, approve, and reject Work From Home requests"},
     {"code": "own_wfh:view", "name": "View Own WFH", "module": "WFH", "description": "Can view own Work From Home requests"},
     {"code": "all_wfh:view", "name": "View All WFH", "module": "WFH", "description": "Can view all team Work From Home requests"},
     {"code": "all_wfh:access", "name": "All WFH Access (Manage)", "module": "WFH", "description": "Can approve, reject, and manage all team Work From Home requests"},
@@ -138,7 +134,13 @@ async def seed():
 
     if admin_role:
         admin_role_id = str(admin_role["_id"])
-        print(f"\nLinking all {len(all_perm_ids)} view permissions to Admin role ({admin_role_id})...")
+        excluded_admin_docs = await permissions_collection.find(
+            {"code": {"$in": ["own_leave:view", "own_wfh:view"]}, "is_deleted": {"$ne": True}}
+        ).to_list(length=10)
+        excluded_admin_ids = {str(d["_id"]) for d in excluded_admin_docs}
+        admin_perm_ids = [pid for pid in all_perm_ids if pid not in excluded_admin_ids]
+
+        print(f"\nLinking {len(admin_perm_ids)} permissions to Admin role ({admin_role_id})...")
 
         await role_permissions_collection.update_many(
             {"role_id": admin_role_id, "is_deleted": {"$ne": True}},
@@ -152,7 +154,7 @@ async def seed():
             "deleted_at": None,
             "created_at": now,
             "updated_at": now
-        } for pid in all_perm_ids]
+        } for pid in admin_perm_ids]
 
         if admin_links:
             await role_permissions_collection.insert_many(admin_links)
@@ -169,10 +171,8 @@ async def seed():
         employee_codes = {
             "dashboard:view",
             "my_attendance:view",
-            "leave:view",
             "own_leave:view",
             "task:view",
-            "wfh:view",
             "own_wfh:view",
             "goal:view",
             "fyro:view",

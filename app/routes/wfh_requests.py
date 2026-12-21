@@ -202,8 +202,6 @@ async def update_wfh_status(
     has_approval_perm = (
         "all_wfh:access" in user_perms
         or "all_leave:access" in user_perms
-        or "wfh:access" in user_perms
-        or "leave:access" in user_perms
         or "attendance:access" in user_perms
     )
 

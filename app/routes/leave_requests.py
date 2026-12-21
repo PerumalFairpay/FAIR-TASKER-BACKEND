@@ -342,7 +342,7 @@ async def update_leave_status(
     role_val = current_user.get("role")
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
     user_perms = current_user.get("permissions", [])
-    has_leave_access = "all_leave:access" in user_perms or "leave:access" in user_perms
+    has_leave_access = "all_leave:access" in user_perms
     is_manager_or_admin = user_role == "admin" or has_leave_access
 
     existing_leave = None
@@ -498,7 +498,7 @@ async def update_leave_compensation_status(
     role_val = current_user.get("role")
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
     user_perms = current_user.get("permissions", [])
-    has_leave_access = "all_leave:access" in user_perms or "leave:access" in user_perms
+    has_leave_access = "all_leave:access" in user_perms
     if user_role != "admin" and not has_leave_access:
         return error_response(message="Only administrators or authorized managers can verify compensation.", status_code=403)
 
