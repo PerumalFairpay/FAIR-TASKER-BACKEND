@@ -21,6 +21,9 @@ from bson import ObjectId
 PERMISSIONS_DATA = [
     {"code": "dashboard:view", "name": "View Dashboard", "module": "Dashboard", "description": "Can access dashboard and analytics summary"},
     {"code": "employee:view", "name": "View Employees", "module": "Employee", "description": "Can view employee directories and profiles"},
+    {"code": "nda:view", "name": "View NDA", "module": "Employee", "description": "Can view employee NDA records and status"},
+    {"code": "onboarding:view", "name": "View Onboarding", "module": "Employee", "description": "Can view employee onboarding checklists and progress"},
+    {"code": "offboarding:view", "name": "View Offboarding", "module": "Employee", "description": "Can view employee offboarding checklists and progress"},
     {"code": "attendance:view", "name": "View Attendance", "module": "Attendance", "description": "Can view all employees' attendance logs and history"},
     {"code": "my_attendance:view", "name": "View My Attendance", "module": "Attendance", "description": "Can view own attendance logs and history"},
     {"code": "attendance:access", "name": "Attendance Access (Manage)", "module": "Attendance", "description": "Can manage and review attendance and overtime requests"},
