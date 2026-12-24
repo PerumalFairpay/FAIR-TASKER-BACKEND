@@ -1928,6 +1928,272 @@ class AttendanceService:
                     or q in str((r.get("employee_details") or {}).get("employee_no_id", "")).lower()
                 ]
 
+            import calendar
+            from datetime import date as date_cls, timedelta
+
+            def _parse_date_str(val: Optional[str]) -> Optional[date_cls]:
+                if not val:
+                    return None
+                try:
+                    return datetime.strptime(val.strip()[:10], "%Y-%m-%d").date()
+                except Exception:
+                    return None
+
+            # Determine date range for matrix columns
+            parsed_start = _parse_date_str(start_date)
+            parsed_end = _parse_date_str(end_date)
+            if parsed_start and parsed_end:
+                range_start, range_end = parsed_start, parsed_end
+            elif parsed_start:
+                last_day = calendar.monthrange(parsed_start.year, parsed_start.month)[1]
+                range_start = parsed_start
+                range_end = date_cls(parsed_start.year, parsed_start.month, last_day)
+            elif parsed_end:
+                range_start = date_cls(parsed_end.year, parsed_end.month, 1)
+                range_end = parsed_end
+            else:
+                period_str = month or datetime.utcnow().strftime("%Y-%m")
+                try:
+                    yr, mo = [int(p) for p in period_str.split("-")[:2]]
+                except Exception:
+                    now_dt = datetime.utcnow()
+                    yr, mo = now_dt.year, now_dt.month
+                last_day = calendar.monthrange(yr, mo)[1]
+                range_start = date_cls(yr, mo, 1)
+                range_end = date_cls(yr, mo, last_day)
+
+            all_dates: List[date_cls] = []
+            cur_d = range_start
+            while cur_d <= range_end:
+                all_dates.append(cur_d)
+                cur_d += timedelta(days=1)
+
+            # Group records by employee -> date string
+            emp_map: Dict[str, Dict[str, Any]] = {}
+            for r in records:
+                emp = r.get("employee_details") or {}
+                emp_key = str(emp.get("id") or emp.get("employee_no_id") or emp.get("name") or "unknown")
+                if emp_key not in emp_map:
+                    emp_map[emp_key] = {
+                        "name": emp.get("name") or "Employee",
+                        "employee_no_id": emp.get("employee_no_id") or "-",
+                        "by_date": {},
+                    }
+                r_date = str(r.get("date") or "")[:10]
+                if r_date:
+                    emp_map[emp_key]["by_date"][r_date] = r
+
+            employees_sorted = sorted(
+                emp_map.values(),
+                key=lambda e: (e["employee_no_id"], e["name"].lower()),
+            )
+
+            def _status_marker(item: Optional[Dict[str, Any]], is_weekend: bool) -> Tuple[str, str, Optional[str]]:
+                """Returns (symbol, font_color_hex, optional_fill_hex)."""
+                if not item:
+                    return ("-", "94A3B8", None) if is_weekend else ("", "94A3B8", None)
+
+                primary = str(item.get("status") or "").strip()
+                sub = str(item.get("attendance_status") or "").strip()
+                type_code = str(item.get("leave_type_code") or "").strip()
+
+                if primary == "Present":
+                    if sub == "Half Day" or item.get("is_half_day"):
+                        return ("½", "2563EB", "EFF6FF")
+                    if sub == "Permission" or item.get("is_permission"):
+                        return ("PR", "7C3AED", "F5F3FF")
+                    if sub == "Late" or item.get("is_late"):
+                        return ("L", "D97706", "FFFBEB")
+                    return ("✓", "059669", "ECFDF5")
+                if primary == "Late":
+                    return ("L", "D97706", "FFFBEB")
+                if primary == "Half-Day" or primary == "Half Day":
+                    return ("½", "2563EB", "EFF6FF")
+                if primary == "Absent":
+                    return ("A", "DC2626", "FEF2F2")
+                if primary == "Leave" or primary == "On Leave":
+                    if sub == "Half Day":
+                        return ("½", "D97706", "FFFBEB")
+                    return (type_code or "LV", "D97706", "FFFBEB")
+                if primary == "Holiday":
+                    return ("H", "4F46E5", "EEF2FF")
+                return ("-", "64748B", None)
+
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "Attendance Calendar"
+            ws.views.sheetView[0].showGridLines = True
+
+            # Styles definition
+            title_font = Font(name="Calibri", size=14, bold=True, color="1E293B")
+            meta_font = Font(name="Calibri", size=10, italic=True, color="64748B")
+            legend_font = Font(name="Calibri", size=9, color="475569")
+
+            header_font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+            weekend_header_fill = PatternFill(start_color="4C1D2D", end_color="4C1D2D", fill_type="solid")
+
+            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+            zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+            weekend_cell_fill = PatternFill(start_color="FDF2F4", end_color="FDF2F4", fill_type="solid")
+
+            emp_name_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+            thin_border = Border(
+                left=Side(style="thin", color="E2E8F0"),
+                right=Side(style="thin", color="E2E8F0"),
+                top=Side(style="thin", color="E2E8F0"),
+                bottom=Side(style="thin", color="E2E8F0"),
+            )
+
+            align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            summary_headers = [
+                ("PRESENT", "059669", "ECFDF5"),
+                ("LATE", "D97706", "FFFBEB"),
+                ("HALF DAY", "2563EB", "EFF6FF"),
+                ("PERM.", "7C3AED", "F5F3FF"),
+                ("ABSENT", "DC2626", "FEF2F2"),
+                ("LEAVE", "D97706", "FFFBEB"),
+                ("HOLIDAY", "4F46E5", "EEF2FF"),
+            ]
+            summary_start_col = 2 + len(all_dates)
+            total_cols = 1 + len(all_dates) + len(summary_headers)
+
+            # Title & Metadata rows
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+            title_cell = ws.cell(row=1, column=1, value="Attendance Calendar Report")
+            title_cell.font = title_font
+            title_cell.alignment = align_left
+            ws.row_dimensions[1].height = 24
+
+            period_label = (
+                f"{range_start.strftime('%Y-%m-%d')} to {range_end.strftime('%Y-%m-%d')}"
+                if (start_date or end_date)
+                else range_start.strftime("%B %Y")
+            )
+            meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Employees: {len(employees_sorted)}"
+            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=total_cols)
+            meta_cell = ws.cell(row=2, column=1, value=meta_text)
+            meta_cell.font = meta_font
+            meta_cell.alignment = align_left
+            ws.row_dimensions[2].height = 18
+
+            legend_text = "Legend:   ✓ = Present (On Time)   |   L = Late   |   ½ = Half Day   |   PR = Permission   |   A = Absent   |   LV = Leave   |   H = Holiday   |   - = Weekend"
+            ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=total_cols)
+            legend_cell = ws.cell(row=3, column=1, value=legend_text)
+            legend_cell.font = legend_font
+            legend_cell.alignment = align_left
+            ws.row_dimensions[3].height = 16
+
+            # Header row
+            header_row_idx = 5
+            ws.row_dimensions[header_row_idx].height = 30
+
+            emp_header = ws.cell(row=header_row_idx, column=1, value="EMPLOYEE")
+            emp_header.font = header_font
+            emp_header.fill = header_fill
+            emp_header.alignment = Alignment(horizontal="left", vertical="center")
+            emp_header.border = thin_border
+            ws.column_dimensions["A"].width = 28
+
+            for offset, d in enumerate(all_dates, start=2):
+                is_weekend = d.weekday() in (5, 6)  # Sat, Sun
+                label = f"{d.strftime('%a').upper()}\n{d.day}"
+                cell = ws.cell(row=header_row_idx, column=offset, value=label)
+                cell.font = header_font
+                cell.fill = weekend_header_fill if is_weekend else header_fill
+                cell.alignment = align_center
+                cell.border = thin_border
+                ws.column_dimensions[get_column_letter(offset)].width = 6
+
+            for s_idx, (s_label, _, _) in enumerate(summary_headers):
+                col_idx = summary_start_col + s_idx
+                s_cell = ws.cell(row=header_row_idx, column=col_idx, value=s_label)
+                s_cell.font = header_font
+                s_cell.fill = header_fill
+                s_cell.alignment = align_center
+                s_cell.border = thin_border
+                ws.column_dimensions[get_column_letter(col_idx)].width = 10
+
+            # Data rows
+            for idx, emp in enumerate(employees_sorted):
+                row_idx = header_row_idx + 1 + idx
+                ws.row_dimensions[row_idx].height = 30
+                base_fill = white_fill if idx % 2 == 0 else zebra_fill
+
+                emp_label = f"{emp['name']}\n{emp['employee_no_id']}"
+                emp_cell = ws.cell(row=row_idx, column=1, value=emp_label)
+                emp_cell.font = emp_name_font
+                emp_cell.fill = base_fill
+                emp_cell.alignment = align_left
+                emp_cell.border = thin_border
+
+                counts = {
+                    "present": 0,
+                    "late": 0,
+                    "half_day": 0,
+                    "permission": 0,
+                    "absent": 0,
+                    "leave": 0,
+                    "holiday": 0,
+                }
+
+                for offset, d in enumerate(all_dates, start=2):
+                    is_weekend = d.weekday() in (5, 6)
+                    rec = emp["by_date"].get(d.strftime("%Y-%m-%d"))
+                    symbol, color_hex, fill_hex = _status_marker(rec, is_weekend)
+
+                    if symbol == "✓":
+                        counts["present"] += 1
+                    elif symbol == "L":
+                        counts["late"] += 1
+                    elif symbol == "½":
+                        counts["half_day"] += 1
+                    elif symbol == "PR":
+                        counts["permission"] += 1
+                    elif symbol == "A":
+                        counts["absent"] += 1
+                    elif symbol == "H":
+                        counts["holiday"] += 1
+                    elif symbol not in ("-", ""):
+                        counts["leave"] += 1
+
+                    cell = ws.cell(row=row_idx, column=offset, value=symbol)
+                    cell.font = Font(name="Calibri", size=10, bold=(symbol != "-"), color=color_hex)
+                    if fill_hex:
+                        cell.fill = PatternFill(start_color=fill_hex, end_color=fill_hex, fill_type="solid")
+                    elif is_weekend:
+                        cell.fill = weekend_cell_fill
+                    else:
+                        cell.fill = base_fill
+                    cell.alignment = align_center
+                    cell.border = thin_border
+
+                summary_values = [
+                    counts["present"],
+                    counts["late"],
+                    counts["half_day"],
+                    counts["permission"],
+                    counts["absent"],
+                    counts["leave"],
+                    counts["holiday"],
+                ]
+                for s_idx, (_, s_color, s_fill) in enumerate(summary_headers):
+                    col_idx = summary_start_col + s_idx
+                    val = summary_values[s_idx]
+                    s_cell = ws.cell(row=row_idx, column=col_idx, value=val)
+                    s_cell.font = Font(name="Calibri", size=10, bold=True, color=s_color if val else "94A3B8")
+                    s_cell.fill = PatternFill(start_color=s_fill, end_color=s_fill, fill_type="solid") if val else base_fill
+                    s_cell.alignment = align_center
+                    s_cell.border = thin_border
+
+            ws.freeze_panes = f"B{header_row_idx + 1}"
+
+            # -----------------------------------------------------------------
+            # Sheet 2: Attendance Records (detailed row-by-row log)
+            # -----------------------------------------------------------------
             def _fmt_time(val: Any) -> str:
                 if not val:
                     return "-"
@@ -1939,32 +2205,10 @@ class AttendanceService:
                 except Exception:
                     return str(val)
 
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            ws.title = "Attendance Records"
-            ws.views.sheetView[0].showGridLines = True
+            ws_records = wb.create_sheet(title="Attendance Records")
+            ws_records.views.sheetView[0].showGridLines = True
 
-            # Styles definition (matching FleetGlide export sheets)
-            title_font = Font(name="Calibri", size=14, bold=True, color="1E293B")
-            meta_font = Font(name="Calibri", size=10, italic=True, color="64748B")
-            header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
-
-            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
-            zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
-            cell_font = Font(name="Calibri", size=10, color="0F172A")
-
-            thin_border = Border(
-                left=Side(style="thin", color="E2E8F0"),
-                right=Side(style="thin", color="E2E8F0"),
-                top=Side(style="thin", color="E2E8F0"),
-                bottom=Side(style="thin", color="E2E8F0"),
-            )
-
-            align_center = Alignment(horizontal="center", vertical="center")
-            align_left = Alignment(horizontal="left", vertical="center")
-
-            headers = [
+            rec_headers = [
                 "Date",
                 "Employee Name",
                 "Employee ID",
@@ -1977,36 +2221,36 @@ class AttendanceService:
                 "Status",
                 "Device Type",
             ]
+            rec_header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            rec_cell_font = Font(name="Calibri", size=10, color="0F172A")
+            rec_align_center = Alignment(horizontal="center", vertical="center")
+            rec_align_left = Alignment(horizontal="left", vertical="center")
 
-            # Title & Metadata rows
-            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
-            title_cell = ws.cell(row=1, column=1, value="Attendance Records Report")
-            title_cell.font = title_font
-            title_cell.alignment = align_left
-            ws.row_dimensions[1].height = 24
+            ws_records.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(rec_headers))
+            r_title = ws_records.cell(row=1, column=1, value="Attendance Records Report")
+            r_title.font = title_font
+            r_title.alignment = rec_align_left
+            ws_records.row_dimensions[1].height = 24
 
-            period_label = month or datetime.utcnow().strftime("%Y-%m")
-            meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Total Records: {len(records)}"
-            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(headers))
-            meta_cell = ws.cell(row=2, column=1, value=meta_text)
-            meta_cell.font = meta_font
-            meta_cell.alignment = align_left
-            ws.row_dimensions[2].height = 18
+            r_meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Total Records: {len(records)}"
+            ws_records.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(rec_headers))
+            r_meta = ws_records.cell(row=2, column=1, value=r_meta_text)
+            r_meta.font = meta_font
+            r_meta.alignment = rec_align_left
+            ws_records.row_dimensions[2].height = 18
 
-            # Header row
-            header_row_idx = 4
-            ws.row_dimensions[header_row_idx].height = 24
-            for col_idx, h in enumerate(headers, start=1):
-                cell = ws.cell(row=header_row_idx, column=col_idx, value=h)
-                cell.font = header_font
+            rec_header_row = 4
+            ws_records.row_dimensions[rec_header_row].height = 24
+            for col_idx, h in enumerate(rec_headers, start=1):
+                cell = ws_records.cell(row=rec_header_row, column=col_idx, value=h)
+                cell.font = rec_header_font
                 cell.fill = header_fill
-                cell.alignment = align_center
+                cell.alignment = rec_align_center
                 cell.border = thin_border
 
-            # Data rows
             for idx, item in enumerate(records):
-                row_idx = header_row_idx + 1 + idx
-                ws.row_dimensions[row_idx].height = 20
+                row_idx = rec_header_row + 1 + idx
+                ws_records.row_dimensions[row_idx].height = 20
                 fill = white_fill if idx % 2 == 0 else zebra_fill
 
                 emp = item.get("employee_details") or {}
@@ -2033,23 +2277,22 @@ class AttendanceService:
                 ]
 
                 for col_idx, val in enumerate(row_values, start=1):
-                    cell = ws.cell(row=row_idx, column=col_idx, value=val)
-                    cell.font = cell_font
+                    cell = ws_records.cell(row=row_idx, column=col_idx, value=val)
+                    cell.font = rec_cell_font
                     cell.fill = fill
                     cell.border = thin_border
-                    cell.alignment = align_left if col_idx == 2 else align_center
+                    cell.alignment = rec_align_left if col_idx == 2 else rec_align_center
 
-            # Auto-adjust column widths
-            for col_idx in range(1, len(headers) + 1):
+            for col_idx in range(1, len(rec_headers) + 1):
                 col_letter = get_column_letter(col_idx)
-                max_len = len(headers[col_idx - 1])
-                for r_idx in range(header_row_idx + 1, header_row_idx + 1 + len(records)):
-                    val = ws.cell(row=r_idx, column=col_idx).value
+                max_len = len(rec_headers[col_idx - 1])
+                for r_idx in range(rec_header_row + 1, rec_header_row + 1 + len(records)):
+                    val = ws_records.cell(row=r_idx, column=col_idx).value
                     if val is not None:
                         max_len = max(max_len, len(str(val)))
-                ws.column_dimensions[col_letter].width = min(max_len + 4, 36)
+                ws_records.column_dimensions[col_letter].width = min(max_len + 4, 36)
 
-            ws.freeze_panes = f"A{header_row_idx + 1}"
+            ws_records.freeze_panes = f"A{rec_header_row + 1}"
 
             output = io.BytesIO()
             wb.save(output)
