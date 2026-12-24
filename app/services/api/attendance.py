@@ -481,6 +481,54 @@ class AttendanceService:
         return start_dt.strftime("%Y-%m"), start_dt.strftime("%Y-%m-%d"), last_day.strftime("%Y-%m-%d")
 
     @staticmethod
+    def _resolve_date_range(
+        month: Optional[str],
+        start_date: Optional[str],
+        end_date: Optional[str],
+        reference_dt: datetime,
+    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+        """Return (resolved_month, start_date, end_date, error) for a date range or month."""
+        has_start = bool(start_date and str(start_date).strip())
+        has_end = bool(end_date and str(end_date).strip())
+        if not has_start and not has_end:
+            resolved_month, m_start, m_end = AttendanceService._resolve_month_range(month, reference_dt)
+            return resolved_month, m_start, m_end, None
+
+        def _parse_date(val: str, label: str) -> Tuple[Optional[datetime], Optional[str]]:
+            try:
+                return datetime.strptime(val.strip(), "%Y-%m-%d"), None
+            except ValueError:
+                return None, f"Invalid {label} format. Use YYYY-MM-DD."
+
+        today_dt = reference_dt.replace(tzinfo=None)
+        start_dt = None
+        end_dt = None
+
+        if has_start:
+            start_dt, err = _parse_date(str(start_date), "start_date")
+            if err:
+                return None, None, None, err
+        if has_end:
+            end_dt, err = _parse_date(str(end_date), "end_date")
+            if err:
+                return None, None, None, err
+
+        if start_dt is not None and end_dt is None:
+            end_dt = today_dt
+        elif end_dt is not None and start_dt is None:
+            start_dt = end_dt.replace(day=1)
+
+        if start_dt > end_dt:
+            return None, None, None, "start_date cannot be after end_date."
+
+        return (
+            start_dt.strftime("%Y-%m"),
+            start_dt.strftime("%Y-%m-%d"),
+            end_dt.strftime("%Y-%m-%d"),
+            None,
+        )
+
+    @staticmethod
     def _build_status_filter(status: Optional[str]) -> Optional[Dict[str, Any]]:
         """Build a MongoDB filter matching both primary status and detailed attendance_status."""
         if not status:
@@ -762,6 +810,8 @@ class AttendanceService:
     @staticmethod
     async def get_metrics(
         month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
         employee_id: Optional[Any] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
@@ -769,13 +819,17 @@ class AttendanceService:
         scope: str = "admin",
         managed_department_ids: Optional[List[str]] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
-        """Compute today, selected month, and optional year-to-date attendance metrics."""
+        """Compute today, selected month/date-range, and optional year-to-date attendance metrics."""
         try:
             tz_name = await get_company_timezone_name()
             company_now = await get_company_now()
             today_str = company_now.strftime("%Y-%m-%d")
 
-            resolved_month, month_start, month_end = AttendanceService._resolve_month_range(month, company_now)
+            resolved_month, month_start, month_end, date_err = AttendanceService._resolve_date_range(
+                month, start_date, end_date, company_now
+            )
+            if date_err:
+                return None, date_err
             year_str = resolved_month[:4]
             year_start = f"{year_str}-01-01"
             year_end = f"{year_str}-12-31"
@@ -808,6 +862,8 @@ class AttendanceService:
                     "scope": scope,
                     "filters": {
                         "month": resolved_month,
+                        "start_date": start_date,
+                        "end_date": end_date,
                         "department": department,
                         "employee_id": None,
                         "status": status,
@@ -827,7 +883,13 @@ class AttendanceService:
                 }, None
 
             date_window = (
-                {"$or": [{"date": {"$gte": year_start, "$lte": year_end}}, {"date": today_str}]}
+                {
+                    "$or": [
+                        {"date": {"$gte": year_start, "$lte": year_end}},
+                        {"date": {"$gte": month_start, "$lte": month_end}},
+                        {"date": today_str},
+                    ]
+                }
                 if include_year
                 else {"$or": [{"date": {"$gte": month_start, "$lte": month_end}}, {"date": today_str}]}
             )
@@ -899,6 +961,8 @@ class AttendanceService:
                 "scope": scope,
                 "filters": {
                     "month": resolved_month,
+                    "start_date": start_date,
+                    "end_date": end_date,
                     "department": department,
                     "employee_id": filter_emp_val,
                     "status": status,
@@ -923,17 +987,23 @@ class AttendanceService:
     @staticmethod
     async def list(
         month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             company_now = await get_company_now()
-            _, start_date, end_date = AttendanceService._resolve_month_range(month, company_now)
+            _, resolved_start, resolved_end, date_err = AttendanceService._resolve_date_range(
+                month, start_date, end_date, company_now
+            )
+            if date_err:
+                return None, date_err
 
             conditions: List[Dict[str, Any]] = [
                 {"is_deleted": {"$ne": True}},
-                {"date": {"$gte": start_date, "$lte": end_date}},
+                {"date": {"$gte": resolved_start, "$lte": resolved_end}},
             ]
 
             if employee_id:
@@ -1038,11 +1108,16 @@ class AttendanceService:
     @staticmethod
     async def get_employee_attendance(
         employee_id: str,
-        month: Optional[str] = None
+        month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             return await AttendanceService.list(
-                month=month, employee_id=employee_id
+                month=month,
+                start_date=start_date,
+                end_date=end_date,
+                employee_id=employee_id,
             )
         except Exception as e:
             traceback.print_exc()
@@ -1654,6 +1729,8 @@ class AttendanceService:
     @staticmethod
     async def export_attendance_excel(
         month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
@@ -1666,6 +1743,8 @@ class AttendanceService:
         try:
             result, error = await AttendanceService.list(
                 month=month,
+                start_date=start_date,
+                end_date=end_date,
                 employee_id=employee_id,
                 status=status,
                 department=department,
