@@ -944,7 +944,8 @@ class LeaveRequestService:
                 },
             ]
 
-            facet_result = await leave_requests_collection.aggregate(pipeline).to_list(length=1)
+            facet_cursor = await leave_requests_collection.aggregate(pipeline)
+            facet_result = await facet_cursor.to_list(length=1)
             buckets = facet_result[0] if facet_result else {}
 
             def _count(key: str) -> int:
@@ -980,7 +981,8 @@ class LeaveRequestService:
                     }
                 },
             ]
-            wfh_facet_result = await wfh_requests_collection.aggregate(wfh_pipeline).to_list(length=1)
+            wfh_facet_cursor = await wfh_requests_collection.aggregate(wfh_pipeline)
+            wfh_facet_result = await wfh_facet_cursor.to_list(length=1)
             wfh_buckets = wfh_facet_result[0] if wfh_facet_result else {}
 
             def _wfh_count(key: str) -> int:
@@ -1010,8 +1012,10 @@ class LeaveRequestService:
             seen_lt_ids = set()
             for lt in leave_types:
                 lt_id = str(lt["_id"])
+                stats = grouped_by_lt.get(lt_id)
+                if not stats:
+                    continue
                 seen_lt_ids.add(lt_id)
-                stats = grouped_by_lt.get(lt_id) or {}
                 by_leave_type.append({
                     "leave_type_id": lt_id,
                     "name": lt.get("name", ""),
