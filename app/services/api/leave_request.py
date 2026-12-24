@@ -8,7 +8,8 @@ from app.database import (
     holidays_collection,
     attendance_collection,
     leave_comments_collection,
-    users_collection
+    users_collection,
+    wfh_requests_collection
 )
 from app.models import LeaveRequestCreate, LeaveRequestUpdate
 from app.utils import normalize, get_employee_basic_details, get_company_now
@@ -950,6 +951,52 @@ class LeaveRequestService:
                 items = buckets.get(key) or []
                 return int(items[0]["count"]) if items else 0
 
+            wfh_pipeline = [
+                {"$match": base_query},
+                {
+                    "$facet": {
+                        "total": [{"$count": "count"}],
+                        "pending": [{"$match": {"status": "Pending"}}, {"$count": "count"}],
+                        "approved": [{"$match": {"status": "Approved"}}, {"$count": "count"}],
+                        "rejected": [{"$match": {"status": "Rejected"}}, {"$count": "count"}],
+                        "permanent": [{"$match": {"request_type": "Permanent"}}, {"$count": "count"}],
+                        "temporary": [{"$match": {"request_type": "Temporary"}}, {"$count": "count"}],
+                        "active_today": [
+                            {
+                                "$match": {
+                                    "status": "Approved",
+                                    "$or": [
+                                        {"request_type": "Permanent", "start_date": {"$lte": today}},
+                                        {
+                                            "request_type": "Temporary",
+                                            "start_date": {"$lte": today},
+                                            "end_date": {"$gte": today},
+                                        },
+                                    ],
+                                }
+                            },
+                            {"$count": "count"},
+                        ],
+                    }
+                },
+            ]
+            wfh_facet_result = await wfh_requests_collection.aggregate(wfh_pipeline).to_list(length=1)
+            wfh_buckets = wfh_facet_result[0] if wfh_facet_result else {}
+
+            def _wfh_count(key: str) -> int:
+                items = wfh_buckets.get(key) or []
+                return int(items[0]["count"]) if items else 0
+
+            wfh_metrics = {
+                "total": _wfh_count("total"),
+                "pending": _wfh_count("pending"),
+                "approved": _wfh_count("approved"),
+                "rejected": _wfh_count("rejected"),
+                "permanent": _wfh_count("permanent"),
+                "temporary": _wfh_count("temporary"),
+                "active_today": _wfh_count("active_today"),
+            }
+
             leave_types = await leave_types_collection.find(
                 {"is_deleted": {"$ne": True}}
             ).to_list(length=None)
@@ -1002,6 +1049,7 @@ class LeaveRequestService:
                 "on_leave_today": _count("on_leave_today"),
                 "compensation_pending": _count("compensation_pending"),
                 "by_leave_type": by_leave_type,
+                "wfh": wfh_metrics,
             }, None
         except Exception as e:
             traceback.print_exc()
