@@ -18,7 +18,8 @@ from app.database import (
     system_configurations_collection,
     leave_requests_collection,
     leave_types_collection,
-    pending_biometric_logs_collection
+    pending_biometric_logs_collection,
+    biometric_logs_collection,
 )
 from app.models import (
     AttendanceCreate,
@@ -1212,14 +1213,323 @@ class AttendanceService:
             traceback.print_exc()
             return None, str(e)
 
+    _biometric_indexes_ready = False
+    BIOMETRIC_DEBOUNCE_SECONDS = 120
+
+    @staticmethod
+    async def _ensure_biometric_indexes() -> None:
+        if AttendanceService._biometric_indexes_ready:
+            return
+        try:
+            await biometric_logs_collection.create_index(
+                [("biometric_id", 1), ("timestamp_utc", 1), ("punch", 1)],
+                unique=True,
+                name="uniq_biometric_punch",
+            )
+            await biometric_logs_collection.create_index(
+                [("employee_id", 1), ("date", 1), ("timestamp_utc", 1)],
+                name="idx_biometric_emp_date_ts",
+            )
+            AttendanceService._biometric_indexes_ready = True
+        except Exception:
+            traceback.print_exc()
+
+    @staticmethod
+    async def _recompute_attendance_from_biometric_logs(
+        employee: dict, date_str: str, tz_name: str
+    ) -> bool:
+        """
+        Deterministically rebuild an employee's attendance record for a date from
+        all stored raw biometric punches (supports 0=IN / 1=OUT devices).
+        - First IN becomes clock_in.
+        - Intermediate OUT -> IN pairs become biometric breaks (source="biometric").
+        - Final OUT (if after last IN) becomes clock_out; otherwise clock_out is None
+          so the employee remains active and manual breaks work again.
+        - total_work_hours uses gross duration (clock_out - clock_in) to match web/mobile logic.
+        """
+        employee_id = str(employee["_id"])
+        tz = resolve_timezone(tz_name)
+
+        raw_logs = await biometric_logs_collection.find(
+            {"employee_id": employee_id, "date": date_str}
+        ).to_list(length=None)
+        if not raw_logs:
+            return False
+
+        parsed_logs = []
+        for doc in raw_logs:
+            ts_str = doc.get("timestamp_utc") or doc.get("timestamp")
+            if not ts_str:
+                continue
+            try:
+                ts_dt = parse_to_utc_datetime(ts_str, tz_name)
+                normalized_ts = ts_dt.isoformat().replace("+00:00", "Z")
+            except Exception:
+                continue
+            punch_raw = str(doc.get("punch")).strip() if doc.get("punch") is not None else None
+            parsed_logs.append((ts_dt, normalized_ts, punch_raw))
+
+        if not parsed_logs:
+            return False
+
+        parsed_logs.sort(key=lambda x: x[0])
+
+        # Build debounced alternating IN/OUT sequence
+        events: List[Tuple[datetime, str, str]] = []
+        debounce_s = AttendanceService.BIOMETRIC_DEBOUNCE_SECONDS
+
+        for ts_dt, normalized_ts, punch_raw in parsed_logs:
+            if punch_raw == "0":
+                direction = "in"
+            elif punch_raw == "1":
+                direction = "out"
+            else:
+                direction = "in" if (not events or events[-1][2] == "out") else "out"
+
+            if not events:
+                if direction == "in":
+                    events.append((ts_dt, normalized_ts, direction))
+                continue
+
+            prev_dt, _, prev_dir = events[-1]
+            gap_seconds = (ts_dt - prev_dt).total_seconds()
+
+            if direction == prev_dir:
+                if direction == "out":
+                    # Keep the latest OUT timestamp for the same exit session
+                    events[-1] = (ts_dt, normalized_ts, direction)
+                # For duplicate IN without an intervening OUT, keep the earliest IN
+                continue
+
+            if prev_dir == "in" and direction == "out" and gap_seconds < debounce_s:
+                # Ignore accidental OUT double-tap right after clocking in
+                continue
+
+            if prev_dir == "out" and direction == "in" and gap_seconds < debounce_s:
+                # Cancel a brief OUT -> IN bounce instead of creating a sub-2-min break
+                events.pop()
+                continue
+
+            events.append((ts_dt, normalized_ts, direction))
+
+        if not events:
+            return False
+
+        clock_in_dt, clock_in_str, _ = events[0]
+        clock_out_dt: Optional[datetime] = None
+        clock_out_str: Optional[str] = None
+        biometric_breaks: List[dict] = []
+
+        idx = 1
+        while idx < len(events):
+            out_dt, out_str, ev_dir = events[idx]
+            if ev_dir != "out":
+                idx += 1
+                continue
+            if idx + 1 < len(events) and events[idx + 1][2] == "in":
+                in_dt, in_str, _ = events[idx + 1]
+                duration_minutes = round((in_dt - out_dt).total_seconds() / 60, 2)
+                biometric_breaks.append({
+                    "id": str(uuid.uuid5(
+                        uuid.NAMESPACE_DNS,
+                        f"{employee_id}:{date_str}:{out_str}:{in_str}"
+                    )),
+                    "break_type": "Biometric Break",
+                    "start_time": out_str,
+                    "end_time": in_str,
+                    "duration_minutes": duration_minutes,
+                    "source": "biometric",
+                    "notes": "Auto-derived from biometric punch logs",
+                })
+                idx += 2
+            else:
+                clock_out_dt = out_dt
+                clock_out_str = out_str
+                idx += 1
+
+        attendance = await attendance_collection.find_one(
+            {"employee_id": employee_id, "date": date_str}
+        )
+
+        # Preserve manual breaks logged via web/mobile; replace only biometric-derived breaks
+        existing_breaks = list((attendance or {}).get("breaks") or [])
+        manual_breaks = [b for b in existing_breaks if b.get("source") != "biometric"]
+
+        # Auto-close any open manual break when a biometric clock_out is active
+        if clock_out_str and any(not b.get("end_time") for b in manual_breaks):
+            closed_manual, _, _, close_err = AttendanceService._close_active_break(
+                manual_breaks, clock_out_str
+            )
+            if not close_err:
+                manual_breaks = closed_manual
+
+        merged_breaks = manual_breaks + biometric_breaks
+        try:
+            merged_breaks.sort(key=lambda b: parse_to_utc_datetime(b["start_time"], tz_name))
+        except Exception:
+            pass
+
+        total_break_hours = round(
+            sum(float(b.get("duration_minutes", 0.0)) for b in merged_breaks) / 60, 2
+        )
+        is_on_break = bool(not clock_out_str and any(not b.get("end_time") for b in merged_breaks))
+
+        # Gross work hours (clock_out - clock_in), matching web/mobile clock_out logic
+        total_work_hours = 0.0
+        if clock_out_dt and clock_out_dt > clock_in_dt:
+            total_work_hours = round((clock_out_dt - clock_in_dt).total_seconds() / 3600, 2)
+
+        # Shift / late / leave status calculation based on first clock_in
+        shift = None
+        shift_id = employee.get("shift_id")
+        if shift_id and ObjectId.is_valid(shift_id):
+            shift = await shifts_collection.find_one({"_id": ObjectId(shift_id)})
+
+        if not shift and employee.get("department"):
+            dept = await departments_collection.find_one({"name": employee.get("department")})
+            if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
+                shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
+
+        work_start_time = "09:00"
+        work_end_time = "18:00"
+        late_grace_period = 15
+
+        if shift:
+            work_start_time = shift.get("start_time", "09:00")
+            work_end_time = shift.get("end_time", "18:00")
+            late_grace_period = shift.get("late_threshold_minutes", 15)
+
+        def _bio_parse_time(t_str, fallback="09:00"):
+            for fmt in ("%H:%M", "%H:%M:%S"):
+                try:
+                    return datetime.strptime(t_str, fmt).time()
+                except ValueError:
+                    pass
+            return datetime.strptime(fallback, "%H:%M").time()
+
+        work_start = _bio_parse_time(work_start_time, "09:00")
+        work_end = _bio_parse_time(work_end_time, "18:00")
+
+        s_min = work_start.hour * 60 + work_start.minute
+        e_min = work_end.hour * 60 + work_end.minute
+        mid_min = s_min + (e_min - s_min) // 2
+        mid_h, mid_m = divmod(mid_min, 60)
+        mid_shift_time = _time(mid_h, mid_m)
+
+        clock_in_local_time = clock_in_dt.astimezone(tz).time()
+        approved_leave = await leave_requests_collection.find_one({
+            "employee_id": employee_id,
+            "status": "Approved",
+            "start_date": {"$lte": date_str},
+            "end_date": {"$gte": date_str},
+        })
+
+        leave_duration_type = approved_leave.get("leave_duration_type") if approved_leave else None
+        half_day_session = approved_leave.get("half_day_session") if approved_leave else None
+
+        leave_type_code = None
+        if approved_leave and approved_leave.get("leave_type_id") and ObjectId.is_valid(approved_leave["leave_type_id"]):
+            lt = await leave_types_collection.find_one({"_id": ObjectId(approved_leave["leave_type_id"])})
+            if lt:
+                leave_type_code = lt.get("code")
+
+        effective_start = work_start
+        if leave_duration_type == "Half Day" and half_day_session == "First Half":
+            effective_start = mid_shift_time
+
+        is_late = False
+        ci_min = clock_in_local_time.hour * 60 + clock_in_local_time.minute
+        es_min = effective_start.hour * 60 + effective_start.minute
+        if ci_min > es_min:
+            minutes_late = ci_min - es_min
+            if minutes_late > late_grace_period:
+                is_late = True
+
+        is_permission = False
+        is_half_day = False
+
+        if leave_duration_type == "Permission":
+            is_permission = True
+            attendance_status = "Permission"
+        elif leave_duration_type == "Half Day":
+            is_half_day = True
+            attendance_status = "Half Day"
+        elif is_late:
+            attendance_status = "Late"
+        else:
+            attendance_status = "Ontime"
+
+        common_fields = {
+            "clock_in": clock_in_str,
+            "clock_out": clock_out_str,
+            "total_work_hours": total_work_hours,
+            "breaks": merged_breaks,
+            "total_break_hours": total_break_hours,
+            "is_on_break": is_on_break,
+            "device_type": "Biometric",
+            "location": "At Office",
+            "is_late": is_late,
+            "updated_at": datetime.utcnow(),
+        }
+
+        if attendance:
+            is_full_day_leave_bio = (
+                attendance.get("status") == "Leave"
+                and leave_duration_type not in ["Half Day", "Permission"]
+            )
+            if is_full_day_leave_bio:
+                await attendance_collection.update_one(
+                    {"_id": attendance["_id"]},
+                    {
+                        "$set": {
+                            **common_fields,
+                            "notes": "Clocked in via Biometric while on Full Day Leave – balance preserved",
+                        }
+                    },
+                )
+            else:
+                await attendance_collection.update_one(
+                    {"_id": attendance["_id"]},
+                    {
+                        "$set": {
+                            **common_fields,
+                            "status": "Present",
+                            "attendance_status": attendance_status,
+                            "is_permission": is_permission,
+                            "is_half_day": is_half_day,
+                            "leave_type_code": leave_type_code,
+                        }
+                    },
+                )
+        else:
+            new_record = {
+                "employee_id": employee_id,
+                "date": date_str,
+                **common_fields,
+                "status": "Present",
+                "attendance_status": attendance_status,
+                "is_permission": is_permission,
+                "is_half_day": is_half_day,
+                "leave_type_code": leave_type_code,
+                "shift_id": str(shift["_id"]) if shift else None,
+                "is_deleted": False,
+                "deleted_at": None,
+                "created_at": datetime.utcnow(),
+            }
+            await attendance_collection.insert_one(new_record)
+
+        return True
+
     @staticmethod
     async def bulk_sync_biometric_logs(logs: List[BiometricLogItem]) -> Tuple[Optional[dict], Optional[str]]:
         try:
+            await AttendanceService._ensure_biometric_indexes()
             processed_count = 0
             errors = []
             sorted_logs = sorted(logs, key=lambda x: x.timestamp)
             tz_name = await get_company_timezone_name()
             tz = resolve_timezone(tz_name)
+            affected_days: Dict[Tuple[str, str], dict] = {}
 
             for log in sorted_logs:
                 try:
@@ -1232,8 +1542,11 @@ class AttendanceService:
                     date_str = log_time_local.strftime("%Y-%m-%d")
                     time_str = log_time_utc.isoformat().replace("+00:00", "Z")
                     bio_id_str = str(log.user_id).strip()
+                    punch_val = str(log.punch).strip() if log.punch is not None else None
 
-                    employee = await employees_collection.find_one({"biometric_id": bio_id_str, "is_deleted": {"$ne": True}})
+                    employee = await employees_collection.find_one(
+                        {"biometric_id": bio_id_str, "is_deleted": {"$ne": True}}
+                    )
                     if not employee:
                         pending_log = {
                             "user_id": bio_id_str,
@@ -1253,192 +1566,45 @@ class AttendanceService:
                         continue
 
                     employee_id = str(employee["_id"])
-                    attendance = await attendance_collection.find_one({"employee_id": employee_id, "date": date_str})
-
-                    punch_val = str(log.punch).strip() if log.punch is not None else None
-                    is_in_event = (punch_val == "0")
-                    is_out_event = (punch_val == "1")
-
-                    if not is_in_event and not is_out_event:
-                        is_in_event = not attendance or not attendance.get("clock_in")
-                        is_out_event = not is_in_event
-
-                    if is_in_event:
-                        if attendance and attendance.get("clock_in"):
-                            continue
-
-                        shift = None
-                        shift_id = employee.get("shift_id")
-                        if shift_id and ObjectId.is_valid(shift_id):
-                            shift = await shifts_collection.find_one({"_id": ObjectId(shift_id)})
-
-                        if not shift and employee.get("department"):
-                            dept = await departments_collection.find_one({"name": employee.get("department")})
-                            if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
-                                shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
-
-                        work_start_time = "09:00"
-                        work_end_time = "18:00"
-                        late_grace_period = 15
-
-                        if shift:
-                            work_start_time = shift.get("start_time", "09:00")
-                            work_end_time = shift.get("end_time", "18:00")
-                            late_grace_period = shift.get("late_threshold_minutes", 15)
-
-                        def _bio_parse_time(t_str, fallback="09:00"):
-                            for fmt in ("%H:%M", "%H:%M:%S"):
-                                try:
-                                    return datetime.strptime(t_str, fmt).time()
-                                except ValueError:
-                                    pass
-                            return datetime.strptime(fallback, "%H:%M").time()
-
-                        work_start = _bio_parse_time(work_start_time, "09:00")
-                        work_end = _bio_parse_time(work_end_time, "18:00")
-
-                        s_min = work_start.hour * 60 + work_start.minute
-                        e_min = work_end.hour * 60 + work_end.minute
-                        mid_min = s_min + (e_min - s_min) // 2
-                        mid_h, mid_m = divmod(mid_min, 60)
-                        mid_shift_time = _time(mid_h, mid_m)
-
-                        clock_in_time = log_time_local.time()
-                        approved_leave = await leave_requests_collection.find_one({
-                            "employee_id": employee_id,
-                            "status": "Approved",
-                            "start_date": {"$lte": date_str},
-                            "end_date": {"$gte": date_str},
-                        })
-
-                        leave_duration_type = approved_leave.get("leave_duration_type") if approved_leave else None
-                        half_day_session = approved_leave.get("half_day_session") if approved_leave else None
-
-                        leave_type_code = None
-                        if approved_leave and approved_leave.get("leave_type_id") and ObjectId.is_valid(approved_leave["leave_type_id"]):
-                            lt = await leave_types_collection.find_one({"_id": ObjectId(approved_leave["leave_type_id"])})
-                            if lt:
-                                leave_type_code = lt.get("code")
-
-                        effective_start = work_start
-                        if leave_duration_type == "Half Day" and half_day_session == "First Half":
-                            effective_start = mid_shift_time
-
-                        is_late = False
-                        ci_min = clock_in_time.hour * 60 + clock_in_time.minute
-                        es_min = effective_start.hour * 60 + effective_start.minute
-                        if ci_min > es_min:
-                            minutes_late = ci_min - es_min
-                            if minutes_late > late_grace_period:
-                                is_late = True
-
-                        is_permission = False
-                        is_half_day = False
-
-                        if leave_duration_type == "Permission":
-                            is_permission = True
-                            attendance_status = "Permission"
-                        elif leave_duration_type == "Half Day":
-                            is_half_day = True
-                            attendance_status = "Half Day"
-                        elif is_late:
-                            attendance_status = "Late"
-                        else:
-                            attendance_status = "Ontime"
-
-                        if attendance:
-                            is_full_day_leave_bio = (
-                                attendance.get("status") == "Leave"
-                                and leave_duration_type not in ["Half Day", "Permission"]
-                            )
-                            if is_full_day_leave_bio:
-                                await attendance_collection.update_one(
-                                    {"_id": attendance["_id"]},
-                                    {
-                                        "$set": {
-                                            "clock_in": time_str,
-                                            "device_type": "Biometric",
-                                            "location": "At Office",
-                                            "is_late": is_late,
-                                            "notes": "Clocked in via Biometric while on Full Day Leave – balance preserved",
-                                            "updated_at": datetime.utcnow(),
-                                        }
-                                    }
-                                )
-                            else:
-                                await attendance_collection.update_one(
-                                    {"_id": attendance["_id"]},
-                                    {
-                                        "$set": {
-                                            "clock_in": time_str,
-                                            "status": "Present",
-                                            "attendance_status": attendance_status,
-                                            "is_late": is_late,
-                                            "is_permission": is_permission,
-                                            "is_half_day": is_half_day,
-                                            "leave_type_code": leave_type_code,
-                                            "device_type": "Biometric",
-                                            "location": "At Office",
-                                            "updated_at": datetime.utcnow(),
-                                        }
-                                    }
-                                )
-                        else:
-                            new_record = {
-                                "employee_id": employee_id,
-                                "date": date_str,
-                                "clock_in": time_str,
-                                "device_type": "Biometric",
-                                "location": "At Office",
-                                "status": "Present",
-                                "attendance_status": attendance_status,
-                                "is_late": is_late,
-                                "is_permission": is_permission,
-                                "is_half_day": is_half_day,
-                                "leave_type_code": leave_type_code,
-                                "shift_id": str(shift["_id"]) if shift else None,
-                                "is_deleted": False,
-                                "deleted_at": None,
-                                "created_at": datetime.utcnow(),
-                            }
-                            await attendance_collection.insert_one(new_record)
-
-                        processed_count += 1
-
-                    elif is_out_event:
-                        if not attendance or not attendance.get("clock_in"):
-                            continue
-
-                        clock_in_time_dt = parse_to_utc_datetime(attendance["clock_in"], tz_name)
-                        if log_time_utc > clock_in_time_dt:
-                            should_update = True
-                            if attendance.get("clock_out"):
-                                current_clock_out = parse_to_utc_datetime(attendance["clock_out"], tz_name)
-                                if log_time_utc <= current_clock_out:
-                                    should_update = False
-
-                            if should_update:
-                                work_duration = log_time_utc - clock_in_time_dt
-                                total_hours = round(work_duration.total_seconds() / 3600, 2)
-                                await attendance_collection.update_one(
-                                    {"_id": attendance["_id"]},
-                                    {
-                                        "$set": {
-                                            "clock_out": time_str,
-                                            "total_work_hours": total_hours,
-                                            "device_type": "Biometric",
-                                            "location": "At Office",
-                                            "updated_at": datetime.utcnow(),
-                                        }
-                                    }
-                                )
-                                processed_count += 1
+                    raw_doc = {
+                        "employee_id": employee_id,
+                        "biometric_id": bio_id_str,
+                        "date": date_str,
+                        "timestamp": log.timestamp,
+                        "timestamp_utc": time_str,
+                        "punch": punch_val,
+                        "status": log.status,
+                        "created_at": datetime.utcnow(),
+                    }
+                    await biometric_logs_collection.update_one(
+                        {
+                            "biometric_id": bio_id_str,
+                            "timestamp_utc": time_str,
+                            "punch": punch_val,
+                        },
+                        {"$setOnInsert": raw_doc},
+                        upsert=True,
+                    )
+                    affected_days[(employee_id, date_str)] = employee
+                    processed_count += 1
                 except Exception as e:
                     errors.append(f"Error processing log for {log.user_id}: {str(e)}")
                     continue
 
+            recomputed_days = 0
+            for (employee_id, date_str), employee in affected_days.items():
+                try:
+                    updated = await AttendanceService._recompute_attendance_from_biometric_logs(
+                        employee, date_str, tz_name
+                    )
+                    if updated:
+                        recomputed_days += 1
+                except Exception as e:
+                    errors.append(f"Error recomputing attendance for {employee_id} on {date_str}: {str(e)}")
+
             return {
                 "processed": processed_count,
+                "recomputed_days": recomputed_days,
                 "total_received": len(logs),
                 "errors": errors,
             }, None
