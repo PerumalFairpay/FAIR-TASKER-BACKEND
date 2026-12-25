@@ -212,7 +212,7 @@ class AttendanceReminderService:
     async def run_upcoming_reminders(cls) -> Dict[str, Any]:
         """Send 1-day-before reminders for holidays, approved leaves, and WFH (start & end)."""
         if not config.ATTENDANCE_REMINDERS_ENABLED:
-            return {"enabled": False, "holiday_reminders": 0, "leave_reminders": 0, "wfh_start_reminders": 0, "wfh_end_reminders": 0}
+            return {"enabled": False, "holiday_reminders": 0, "leave_reminders": 0, "wfh_start_reminders": 0, "wfh_end_reminders": 0, "birthday_reminders": 0}
 
         tz = ZoneInfo(config.ATTENDANCE_REMINDER_TIMEZONE)
         now = datetime.now(tz)
@@ -223,6 +223,7 @@ class AttendanceReminderService:
         leave_count = 0
         wfh_start_count = 0
         wfh_end_count = 0
+        birthday_count = 0
 
         # 1. Holiday Reminder (1 day before)
         holiday = await holidays_collection.find_one({"date": tomorrow_str, "is_deleted": {"$ne": True}})
@@ -314,6 +315,35 @@ class AttendanceReminderService:
             if sent:
                 wfh_end_count += 1
 
+        # 5. Birthday Reminder (on the day)
+        today_mmdd = now.strftime("%m-%d")
+        active_employees = await employees_collection.find(
+            {"is_deleted": {"$ne": True}, "status": {"$ne": "inactive"}}
+        ).to_list(length=None)
+        birthday_employees = []
+        for emp in active_employees:
+            dob = str(emp.get("date_of_birth") or "")
+            if len(dob) >= 10 and dob[5:10] == today_mmdd:
+                birthday_employees.append(emp)
+
+        for b_emp in birthday_employees:
+            b_emp_id = str(b_emp["_id"])
+            b_name = f"{b_emp.get('first_name', '')} {b_emp.get('last_name', '')}".strip() or "A team member"
+            for emp in active_employees:
+                recipient_user_id = str(emp.get("user_id") or emp["_id"])
+                if str(emp["_id"]) == b_emp_id:
+                    continue
+                sent = await cls._dispatch_reminder(
+                    reminder_type=f"birthday_reminder:{b_emp_id}",
+                    user_id=recipient_user_id,
+                    today_str=today_str,
+                    title="Birthday Today",
+                    body=f"Wish {b_name} a Happy Birthday today!",
+                    route="/dashboard",
+                )
+                if sent:
+                    birthday_count += 1
+
         summary = {
             "enabled": True,
             "date": today_str,
@@ -321,6 +351,7 @@ class AttendanceReminderService:
             "leave_reminders": leave_count,
             "wfh_start_reminders": wfh_start_count,
             "wfh_end_reminders": wfh_end_count,
+            "birthday_reminders": birthday_count,
         }
         logger.info(f"Upcoming reminders run completed: {summary}")
         return summary
