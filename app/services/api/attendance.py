@@ -1041,9 +1041,9 @@ class AttendanceService:
 
                 r_norm["employee_details"] = get_employee_basic_details(emp_data)
 
-                # Get employee's assigned shift
+                # Get shift stored on the attendance record
                 shift = None
-                shift_id = emp_data.get("shift_id")
+                shift_id = r_norm.get("shift_id")
 
                 if shift_id and ObjectId.is_valid(str(shift_id)):
                     shift = await shifts_collection.find_one({
@@ -1051,7 +1051,7 @@ class AttendanceService:
                         "is_deleted": {"$ne": True}
                     })
 
-                # If no employee shift, check department default shift
+                # If no attendance shift, check department default shift
                 if not shift and emp_data.get("department"):
                     dept = await departments_collection.find_one({
                         "name": emp_data.get("department"),
