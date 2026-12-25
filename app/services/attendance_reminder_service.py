@@ -155,8 +155,8 @@ class AttendanceReminderService:
                 shift_end += timedelta(days=1)
 
             att = attendance_by_emp.get(emp_id) or attendance_by_emp.get(user_id)
-            has_checked_in = bool(att and att.get("check_in"))
-            has_checked_out = bool(att and att.get("check_out"))
+            has_checked_in = bool(att and (att.get("clock_in") or att.get("check_in")))
+            has_checked_out = bool(att and (att.get("clock_out") or att.get("check_out")))
 
             # A. Check-in Reminder: [start - window, start]
             checkin_window_start = shift_start - timedelta(minutes=config.CHECKIN_REMINDER_MINUTES_BEFORE)
