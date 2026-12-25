@@ -30,6 +30,7 @@ PERMISSIONS_DATA = [
     {"code": "own_leave:view", "name": "View Own Leaves", "module": "Leave", "description": "Can view own leave requests and balances"},
     {"code": "all_leave:view", "name": "View All Leaves", "module": "Leave", "description": "Can view all team leave requests"},
     {"code": "all_leave:access", "name": "All Leave Access (Manage)", "module": "Leave", "description": "Can approve, reject, and manage all team leave requests"},
+    {"code": "leave_type:view", "name": "View Leave Types", "module": "Leave", "description": "Can view and configure leave types, entitlements, and rules"},
     {"code": "expense:view", "name": "View Expenses", "module": "Expense", "description": "Can view expense claims and reports"},
     {"code": "asset:view", "name": "View Assets", "module": "Asset", "description": "Can view company assets and inventory"},
     {"code": "project:view", "name": "View Projects", "module": "Project", "description": "Can view projects"},
