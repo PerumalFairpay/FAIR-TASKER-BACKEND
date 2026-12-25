@@ -14,6 +14,7 @@ from app.database import (
     leave_types_collection,
 )
 from app.utils import get_company_now
+from app.helper.shift_helper import is_overnight_shift
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ async def generate_attendance_for_date(target_date: str = None, preplanned_only:
                 is_night_shift = False
                 
                 if emp_shift_id and emp_shift_id in shift_map:
-                    is_night_shift = shift_map[emp_shift_id].get("is_night_shift", False)
+                    is_night_shift = is_overnight_shift(shift_map[emp_shift_id])
                 elif emp.get("department"):
                     pass 
 

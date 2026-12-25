@@ -40,6 +40,12 @@ from app.utils import (
     to_utc_iso,
     utc_now_iso,
 )
+from app.helper.shift_helper import (
+    resolve_employee_shift,
+    build_shift_timeline,
+    resolve_punch_shift_date,
+    evaluate_shift_attendance,
+)
 
 
 class AttendanceService:
@@ -64,8 +70,11 @@ class AttendanceService:
             clock_in_utc = to_utc_iso(attendance.clock_in, timezone_name)
             clock_in_dt = parse_to_utc_datetime(clock_in_utc, timezone_name)
             clock_in_local = clock_in_dt.astimezone(tz)
-            clock_in_time = clock_in_local.time()
-            attendance_date = clock_in_local.strftime("%Y-%m-%d")
+
+            shift, default_start, default_end, default_grace = await resolve_employee_shift(emp)
+            attendance_date = resolve_punch_shift_date(
+                shift, clock_in_local, timezone_name, default_start, default_end, default_grace
+            )
 
             existing = await attendance_collection.find_one({
                 "employee_id": target_emp_id,
@@ -81,66 +90,19 @@ class AttendanceService:
             attendance_data["deleted_at"] = None
             attendance_data["updated_at"] = datetime.utcnow()
 
-            # Shift calculation
-            shift = None
-            shift_id = emp.get("shift_id") if emp else None
-            if shift_id and ObjectId.is_valid(shift_id):
-                shift = await shifts_collection.find_one({"_id": ObjectId(shift_id), "is_deleted": {"$ne": True}})
-
-            if not shift and emp and (emp.get("department_id") or emp.get("department")):
-                if emp.get("department_id") and ObjectId.is_valid(emp.get("department_id")):
-                    dept = await departments_collection.find_one({"_id": ObjectId(emp.get("department_id")), "is_deleted": {"$ne": True}})
-                else:
-                    dept = await departments_collection.find_one({"name": emp.get("department"), "is_deleted": {"$ne": True}})
-                if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
-                    shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"]), "is_deleted": {"$ne": True}})
-
-            work_start_time = "09:00"
-            work_end_time = "18:00"
-            late_grace_period = 15
-
-            if shift:
-                work_start_time = shift.get("start_time", "09:00")
-                work_end_time = shift.get("end_time", "18:00")
-                late_grace_period = shift.get("late_threshold_minutes", 15)
-            else:
-                w_conf = await system_configurations_collection.find_one({"key": "work_start_time"})
-                l_conf = await system_configurations_collection.find_one({"key": "late_grace_period_minutes"})
-                if w_conf:
-                    work_start_time = w_conf.get("value", "09:00")
-                if l_conf:
-                    late_grace_period = l_conf.get("value", 15)
-
-
-            def _parse_time(t_str, fallback="09:00"):
-                for fmt in ("%H:%M", "%H:%M:%S"):
-                    try:
-                        return datetime.strptime(t_str, fmt).time()
-                    except ValueError:
-                        pass
-                return datetime.strptime(fallback, "%H:%M").time()
-
-            work_start = _parse_time(work_start_time, "09:00")
-            work_end = _parse_time(work_end_time, "18:00")
-
-            start_minutes = work_start.hour * 60 + work_start.minute
-            end_minutes = work_end.hour * 60 + work_end.minute
-            if end_minutes <= start_minutes:
-                end_minutes += 1440
-            mid_minutes = (start_minutes + (end_minutes - start_minutes) // 2) % 1440
-            mid_shift_hour, mid_shift_min = divmod(mid_minutes, 60)
-            mid_shift_time = _time(mid_shift_hour, mid_shift_min)
+            timeline = build_shift_timeline(
+                shift, attendance_date, timezone_name, default_start, default_end, default_grace
+            )
 
             approved_leave = await leave_requests_collection.find_one({
                 "employee_id": target_emp_id,
                 "status": "Approved",
-                "start_date": {"$lte": attendance.date},
-                "end_date": {"$gte": attendance.date},
+                "start_date": {"$lte": attendance_date},
+                "end_date": {"$gte": attendance_date},
                 "is_deleted": {"$ne": True}
             })
 
             leave_duration_type = approved_leave.get("leave_duration_type") if approved_leave else None
-            half_day_session = approved_leave.get("half_day_session") if approved_leave else None
 
             leave_type_code = None
             if approved_leave and approved_leave.get("leave_type_id") and ObjectId.is_valid(approved_leave["leave_type_id"]):
@@ -148,36 +110,20 @@ class AttendanceService:
                 if lt:
                     leave_type_code = lt.get("code")
 
-            effective_start = work_start
-            if leave_duration_type == "Half Day" and half_day_session == "First Half":
-                effective_start = mid_shift_time
+            eval_res = evaluate_shift_attendance(
+                timeline=timeline,
+                clock_in_utc=clock_in_dt,
+                clock_out_utc=None,
+                approved_leave=approved_leave,
+                leave_type_code=leave_type_code,
+                tz_name=timezone_name,
+            )
 
-            is_late = False
-            clock_in_minutes = clock_in_time.hour * 60 + clock_in_time.minute
-            eff_start_minutes = effective_start.hour * 60 + effective_start.minute
-
-            if clock_in_minutes > eff_start_minutes:
-                minutes_late = clock_in_minutes - eff_start_minutes
-                if minutes_late > late_grace_period:
-                    is_late = True
-
-            is_permission = False
-            is_half_day = False
-
-            if leave_duration_type == "Permission":
-                is_permission = True
-                status = "Present"
-                attendance_status = "Permission"
-            elif leave_duration_type == "Half Day":
-                is_half_day = True
-                status = "Present"
-                attendance_status = "Half Day"
-            elif is_late:
-                status = "Present"
-                attendance_status = "Late"
-            else:
-                status = "Present"
-                attendance_status = "Ontime"
+            is_late = eval_res["is_late"]
+            is_permission = eval_res["is_permission"]
+            is_half_day = eval_res["is_half_day"]
+            status = "Present"
+            attendance_status = eval_res["attendance_status"]
 
             attendance_data["status"] = status
             attendance_data["attendance_status"] = attendance_status
@@ -343,37 +289,31 @@ class AttendanceService:
                 try:
                     start_dt = parse_to_utc_datetime(start_str, tz_name)
                     end_dt = parse_to_utc_datetime(end_str, tz_name)
-                    duration = (end_dt - start_dt).total_seconds() / 3600
-                    total_work_hours = round(duration, 2)
-                    update_data["total_work_hours"] = total_work_hours
+                    shift, default_start, default_end, default_grace = await resolve_employee_shift(emp)
+                    record_date = existing.get("date") or date
+                    timeline = build_shift_timeline(
+                        shift, record_date, tz_name, default_start, default_end, default_grace
+                    )
 
-                    shift = None
-                    if emp and emp.get("shift_id") and ObjectId.is_valid(emp["shift_id"]):
-                        shift = await shifts_collection.find_one({"_id": ObjectId(emp["shift_id"])})
+                    approved_leave = await leave_requests_collection.find_one({
+                        "employee_id": target_emp_id,
+                        "status": "Approved",
+                        "start_date": {"$lte": record_date},
+                        "end_date": {"$gte": record_date},
+                        "is_deleted": {"$ne": True},
+                    })
 
-                    if not shift and emp and (emp.get("department_id") or emp.get("department")):
-                        if emp.get("department_id") and ObjectId.is_valid(emp.get("department_id")):
-                            dept = await departments_collection.find_one({"_id": ObjectId(emp.get("department_id"))})
-                        else:
-                            dept = await departments_collection.find_one({"name": emp.get("department")})
-                        if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
-                            shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
+                    eval_res = evaluate_shift_attendance(
+                        timeline=timeline,
+                        clock_in_utc=start_dt,
+                        clock_out_utc=end_dt,
+                        approved_leave=approved_leave,
+                        leave_type_code=existing.get("leave_type_code"),
+                        tz_name=tz_name,
+                    )
 
-                    shift_duration = 9.00
-                    if shift:
-                        if shift.get("shift_duration") is not None:
-                            shift_duration = float(shift["shift_duration"])
-                        else:
-                            try:
-                                s_start = datetime.strptime(shift.get("start_time", "09:00"), "%H:%M")
-                                s_end = datetime.strptime(shift.get("end_time", "18:00"), "%H:%M")
-                                if s_end < s_start:
-                                    s_end += timedelta(days=1)
-                                shift_duration = (s_end - s_start).total_seconds() / 3600
-                            except Exception:
-                                shift_duration = 9.00
-
-                    overtime = round(max(0.0, total_work_hours - shift_duration), 2)
+                    update_data["total_work_hours"] = eval_res["total_work_hours"]
+                    overtime = eval_res["overtime_hours"]
                     update_data["overtime_hours"] = overtime
                     if overtime > 0:
                         if existing.get("ot_status") not in ("Approved", "Rejected"):
@@ -407,6 +347,14 @@ class AttendanceService:
             target_date = payload.date or parse_to_utc_datetime(ts).astimezone(resolve_timezone(tz_name)).strftime("%Y-%m-%d")
 
             emp, _, existing = await AttendanceService._resolve_employee_and_attendance(employee_id, target_date)
+            if not existing or not existing.get("clock_in"):
+                try:
+                    prev_date = (datetime.strptime(target_date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+                    _, _, prev_existing = await AttendanceService._resolve_employee_and_attendance(employee_id, prev_date)
+                    if prev_existing and prev_existing.get("clock_in") and not prev_existing.get("clock_out"):
+                        existing = prev_existing
+                except Exception:
+                    pass
             if not existing or not existing.get("clock_in"):
                 return None, None, "No active clock-in record found for this date"
             if existing.get("clock_out"):
@@ -1315,6 +1263,11 @@ class AttendanceService:
         if not events:
             return False
 
+        shift, default_start, default_end, default_grace = await resolve_employee_shift(employee)
+        timeline = build_shift_timeline(
+            shift, date_str, tz_name, default_start, default_end, default_grace
+        )
+
         clock_in_dt, clock_in_str, _ = events[0]
         clock_out_dt: Optional[datetime] = None
         clock_out_str: Optional[str] = None
@@ -1322,20 +1275,26 @@ class AttendanceService:
 
         idx = 1
         while idx < len(events):
-            out_dt, out_str, ev_dir = events[idx]
+            ev_dt, ev_str, ev_dir = events[idx]
+            if (ev_dt - clock_in_dt).total_seconds() / 3600 > timeline.max_shift_hours:
+                break
             if ev_dir != "out":
                 idx += 1
                 continue
             if idx + 1 < len(events) and events[idx + 1][2] == "in":
                 in_dt, in_str, _ = events[idx + 1]
-                duration_minutes = round((in_dt - out_dt).total_seconds() / 60, 2)
+                if (in_dt - clock_in_dt).total_seconds() / 3600 > timeline.max_shift_hours:
+                    clock_out_dt = ev_dt
+                    clock_out_str = ev_str
+                    break
+                duration_minutes = round((in_dt - ev_dt).total_seconds() / 60, 2)
                 biometric_breaks.append({
                     "id": str(uuid.uuid5(
                         uuid.NAMESPACE_DNS,
-                        f"{employee_id}:{date_str}:{out_str}:{in_str}"
+                        f"{employee_id}:{date_str}:{ev_str}:{in_str}"
                     )),
                     "break_type": "Biometric Break",
-                    "start_time": out_str,
+                    "start_time": ev_str,
                     "end_time": in_str,
                     "duration_minutes": duration_minutes,
                     "source": "biometric",
@@ -1343,12 +1302,12 @@ class AttendanceService:
                 })
                 idx += 2
             else:
-                clock_out_dt = out_dt
-                clock_out_str = out_str
+                clock_out_dt = ev_dt
+                clock_out_str = ev_str
                 idx += 1
 
         attendance = await attendance_collection.find_one(
-            {"employee_id": employee_id, "date": date_str}
+            {"employee_id": employee_id, "date": date_str, "is_deleted": {"$ne": True}}
         )
 
         # Preserve manual breaks logged via web/mobile; replace only biometric-derived breaks
@@ -1374,58 +1333,15 @@ class AttendanceService:
         )
         is_on_break = bool(not clock_out_str and any(not b.get("end_time") for b in merged_breaks))
 
-        # Gross work hours (clock_out - clock_in), matching web/mobile clock_out logic
-        total_work_hours = 0.0
-        if clock_out_dt and clock_out_dt > clock_in_dt:
-            total_work_hours = round((clock_out_dt - clock_in_dt).total_seconds() / 3600, 2)
-
-        # Shift / late / leave status calculation based on first clock_in
-        shift = None
-        shift_id = employee.get("shift_id")
-        if shift_id and ObjectId.is_valid(shift_id):
-            shift = await shifts_collection.find_one({"_id": ObjectId(shift_id)})
-
-        if not shift and employee.get("department"):
-            dept = await departments_collection.find_one({"name": employee.get("department")})
-            if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
-                shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
-
-        work_start_time = "09:00"
-        work_end_time = "18:00"
-        late_grace_period = 15
-
-        if shift:
-            work_start_time = shift.get("start_time", "09:00")
-            work_end_time = shift.get("end_time", "18:00")
-            late_grace_period = shift.get("late_threshold_minutes", 15)
-
-        def _bio_parse_time(t_str, fallback="09:00"):
-            for fmt in ("%H:%M", "%H:%M:%S"):
-                try:
-                    return datetime.strptime(t_str, fmt).time()
-                except ValueError:
-                    pass
-            return datetime.strptime(fallback, "%H:%M").time()
-
-        work_start = _bio_parse_time(work_start_time, "09:00")
-        work_end = _bio_parse_time(work_end_time, "18:00")
-
-        s_min = work_start.hour * 60 + work_start.minute
-        e_min = work_end.hour * 60 + work_end.minute
-        mid_min = s_min + (e_min - s_min) // 2
-        mid_h, mid_m = divmod(mid_min, 60)
-        mid_shift_time = _time(mid_h, mid_m)
-
-        clock_in_local_time = clock_in_dt.astimezone(tz).time()
         approved_leave = await leave_requests_collection.find_one({
             "employee_id": employee_id,
             "status": "Approved",
             "start_date": {"$lte": date_str},
             "end_date": {"$gte": date_str},
+            "is_deleted": {"$ne": True},
         })
 
         leave_duration_type = approved_leave.get("leave_duration_type") if approved_leave else None
-        half_day_session = approved_leave.get("half_day_session") if approved_leave else None
 
         leave_type_code = None
         if approved_leave and approved_leave.get("leave_type_id") and ObjectId.is_valid(approved_leave["leave_type_id"]):
@@ -1433,44 +1349,43 @@ class AttendanceService:
             if lt:
                 leave_type_code = lt.get("code")
 
-        effective_start = work_start
-        if leave_duration_type == "Half Day" and half_day_session == "First Half":
-            effective_start = mid_shift_time
+        eval_res = evaluate_shift_attendance(
+            timeline=timeline,
+            clock_in_utc=clock_in_dt,
+            clock_out_utc=clock_out_dt,
+            approved_leave=approved_leave,
+            leave_type_code=leave_type_code,
+            tz_name=tz_name,
+        )
 
-        is_late = False
-        ci_min = clock_in_local_time.hour * 60 + clock_in_local_time.minute
-        es_min = effective_start.hour * 60 + effective_start.minute
-        if ci_min > es_min:
-            minutes_late = ci_min - es_min
-            if minutes_late > late_grace_period:
-                is_late = True
-
-        is_permission = False
-        is_half_day = False
-
-        if leave_duration_type == "Permission":
-            is_permission = True
-            attendance_status = "Permission"
-        elif leave_duration_type == "Half Day":
-            is_half_day = True
-            attendance_status = "Half Day"
-        elif is_late:
-            attendance_status = "Late"
+        overtime = eval_res["overtime_hours"]
+        existing_ot_status = (attendance or {}).get("ot_status")
+        if overtime > 0:
+            ot_status = existing_ot_status if existing_ot_status in ("Approved", "Rejected") else "Pending"
+            approved_ot_hours = (attendance or {}).get("approved_overtime_hours", 0.0) if ot_status == "Approved" else 0.0
         else:
-            attendance_status = "Ontime"
+            ot_status = None
+            approved_ot_hours = 0.0
 
         common_fields = {
             "clock_in": clock_in_str,
             "clock_out": clock_out_str,
-            "total_work_hours": total_work_hours,
+            "total_work_hours": eval_res["total_work_hours"],
+            "overtime_hours": overtime,
+            "ot_status": ot_status,
+            "approved_overtime_hours": approved_ot_hours,
             "breaks": merged_breaks,
             "total_break_hours": total_break_hours,
             "is_on_break": is_on_break,
             "device_type": "Biometric",
             "location": "At Office",
-            "is_late": is_late,
+            "is_late": eval_res["is_late"],
             "updated_at": datetime.utcnow(),
         }
+
+        is_permission = eval_res["is_permission"]
+        is_half_day = eval_res["is_half_day"]
+        attendance_status = eval_res["attendance_status"]
 
         if attendance:
             is_full_day_leave_bio = (
@@ -1530,6 +1445,7 @@ class AttendanceService:
             tz_name = await get_company_timezone_name()
             tz = resolve_timezone(tz_name)
             affected_days: Dict[Tuple[str, str], dict] = {}
+            shift_cache: Dict[str, Tuple[Optional[dict], str, str, int]] = {}
 
             for log in sorted_logs:
                 try:
@@ -1539,7 +1455,6 @@ class AttendanceService:
                         continue
 
                     log_time_local = log_time_utc.astimezone(tz)
-                    date_str = log_time_local.strftime("%Y-%m-%d")
                     time_str = log_time_utc.isoformat().replace("+00:00", "Z")
                     bio_id_str = str(log.user_id).strip()
                     punch_val = str(log.punch).strip() if log.punch is not None else None
@@ -1566,23 +1481,32 @@ class AttendanceService:
                         continue
 
                     employee_id = str(employee["_id"])
-                    raw_doc = {
-                        "employee_id": employee_id,
-                        "biometric_id": bio_id_str,
-                        "date": date_str,
-                        "timestamp": log.timestamp,
-                        "timestamp_utc": time_str,
-                        "punch": punch_val,
-                        "status": log.status,
-                        "created_at": datetime.utcnow(),
-                    }
+                    if employee_id not in shift_cache:
+                        shift_cache[employee_id] = await resolve_employee_shift(employee)
+                    shift, default_start, default_end, default_grace = shift_cache[employee_id]
+
+                    date_str = resolve_punch_shift_date(
+                        shift, log_time_local, tz_name, default_start, default_end, default_grace
+                    )
+
                     await biometric_logs_collection.update_one(
                         {
                             "biometric_id": bio_id_str,
                             "timestamp_utc": time_str,
                             "punch": punch_val,
                         },
-                        {"$setOnInsert": raw_doc},
+                        {
+                            "$set": {"date": date_str},
+                            "$setOnInsert": {
+                                "employee_id": employee_id,
+                                "biometric_id": bio_id_str,
+                                "timestamp": log.timestamp,
+                                "timestamp_utc": time_str,
+                                "punch": punch_val,
+                                "status": log.status,
+                                "created_at": datetime.utcnow(),
+                            },
+                        },
                         upsert=True,
                     )
                     affected_days[(employee_id, date_str)] = employee
