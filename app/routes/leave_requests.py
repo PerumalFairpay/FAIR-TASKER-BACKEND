@@ -526,6 +526,35 @@ async def add_leave_request_comment(
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
 
+    # Trigger notification for leave request comment
+    from app.database import leave_requests_collection
+    from bson import ObjectId
+
+    leave_doc = await leave_requests_collection.find_one({"_id": ObjectId(leave_request_id)})
+    if leave_doc:
+        sender_name = f"{current_user.get('first_name', '')} {current_user.get('last_name', '')}".strip() or current_user.get("email", "Someone")
+        leave_owner_user_id = str(leave_doc.get("user_id") or "")
+        leave_owner_emp_id = str(leave_doc.get("employee_id") or "")
+
+        if sender_id and sender_id == leave_owner_user_id:
+            NotificationHelper.trigger_role_notification(
+                roles=["admin"],
+                title="New Leave Request Comment",
+                body=f"{sender_name} commented on their leave request.",
+                notification_type="leave_request_comment",
+                data={"leave_request_id": leave_request_id},
+                url=f"/leave-management?id={leave_request_id}",
+            )
+        elif leave_owner_emp_id:
+            NotificationHelper.trigger_employee_notification(
+                employee_id=leave_owner_emp_id,
+                title="New Comment on Leave Request",
+                body=f"{sender_name} commented on your leave request.",
+                notification_type="leave_request_comment",
+                data={"leave_request_id": leave_request_id},
+                url=f"/leave-management?id={leave_request_id}",
+            )
+
     return success_response(
         message="Comment posted successfully",
         status_code=201,
