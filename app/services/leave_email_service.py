@@ -1,4 +1,5 @@
 import os
+from app.helper.email_template import render_email_template
 from app.helper.gmail import gmail_helper
 
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "fairpayhrm@gmail.com")
@@ -6,46 +7,7 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
 def _get_base_template(content_html: str, title: str):
     """Wrap content in a professional, responsive email layout."""
-    return f"""
-    <!DOCTYPE html>
-    <html lang="en">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <style>
-            body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #333; margin: 0; padding: 0; background-color: #f9f9f9; }}
-            .container {{ max-width: 600px; margin: 20px auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }}
-            .header {{ background-color: #000000; color: #ffffff; padding: 30px; text-align: center; }}
-            .header h1 {{ margin: 0; font-size: 24px; font-weight: 600; letter-spacing: 1px; }}
-            .content {{ padding: 30px; }}
-            .footer {{ background-color: #f1f1f1; color: #777; padding: 20px; text-align: center; font-size: 12px; }}
-            .info-card {{ background-color: #f8faff; border-left: 4px solid #000; padding: 15px 20px; margin: 20px 0; border-radius: 4px; }}
-            .info-row {{ margin-bottom: 10px; }}
-            .info-label {{ font-weight: bold; color: #555; width: 120px; display: inline-block; }}
-            .button {{ display: inline-block; background-color: #000; color: #fff !important; padding: 12px 28px; text-decoration: none; border-radius: 5px; font-weight: bold; margin-top: 10px; }}
-            .status-chip {{ display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; text-transform: uppercase; }}
-            .status-pending {{ background-color: #fef3c7; color: #92400e; }}
-            .status-approved {{ background-color: #d1fae5; color: #065f46; }}
-            .status-rejected {{ background-color: #fee2e2; color: #991b1b; }}
-        </style>
-    </head>
-    <body>
-        <div class="container">
-            <div class="header">
-                <h1>FairPAY</h1>
-            </div>
-            <div class="content">
-                <h2 style="margin-top: 0; color: #000;">{title}</h2>
-                {content_html}
-            </div>
-            <div class="footer">
-                <p>&copy; FairPAY Tech Works. All rights reserved.</p>
-                <p>This is an automated notification. Please do not reply directly to this email.</p>
-            </div>
-        </div>
-    </body>
-    </html>
-    """
+    return render_email_template(content_html, title)
 
 async def send_leave_application_email(employee_name: str, employee_email: str, leave_type: str, start_date: str, end_date: str, total_days: float, reason: str):
     """Notify employee and admin about new leave request."""

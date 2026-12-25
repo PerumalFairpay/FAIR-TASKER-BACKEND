@@ -23,6 +23,9 @@ def send_welcome_email(employee_name: str, employee_email: str, password: str, i
 
     body = f"""
     <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #333; max-width: 600px;">
+        <div style="text-align: center; padding: 12px 0 20px 0; border-bottom: 1px solid #e2e8f0; margin-bottom: 20px;">
+            <img src="https://d2m6ddk1wudw4z.cloudfront.net/vehicles/186/9a505809-7f7b-440f-b80a-96e6edc9d4f0.png" alt="FairPAY Tech Works" style="max-width: 180px; width: 100%; height: auto; display: block; margin: 0 auto;" />
+        </div>
         <h2 style="color: #000; border-bottom: 2px solid #eee; padding-bottom: 10px;">Welcome to FairPAY Tech Works!</h2>
         <p>Dear {employee_name},</p>
         <p>Your employee account has been successfully created. Welcome to the team!</p>

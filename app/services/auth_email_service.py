@@ -30,6 +30,7 @@ def send_password_reset_email(to_email: str, user_name: str, token: str):
     <body>
       <div class="container">
         <div class="header">
+          <img src="https://d2m6ddk1wudw4z.cloudfront.net/vehicles/186/9a505809-7f7b-440f-b80a-96e6edc9d4f0.png" alt="FairPAY Tech Works" style="max-width: 180px; width: 100%; height: auto; display: block; margin: 0 auto 20px auto;" />
           <h1>Password Reset Request</h1>
         </div>
         <div class="content">
