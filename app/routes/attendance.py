@@ -349,6 +349,7 @@ async def export_attendance_excel(
         None,
         description="Case-insensitive search by employee name or employee number (`employee_no_id`).",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
     output_stream, error = await AttendanceService.export_attendance_excel(
         month=month,
@@ -359,6 +360,7 @@ async def export_attendance_excel(
         department=department,
         work_mode=work_mode,
         search=search,
+        current_user=current_user,
     )
     if error or not output_stream:
         status_code = 400 if error and any(k in error.lower() for k in ("invalid", "cannot be after")) else 500

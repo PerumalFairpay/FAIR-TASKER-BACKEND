@@ -40,6 +40,7 @@ from app.utils import (
     to_utc_iso,
     utc_now_iso,
 )
+from app.helper.department_scope import filter_records_by_managed_departments
 from app.helper.shift_helper import (
     resolve_employee_shift,
     build_shift_timeline,
@@ -1856,6 +1857,7 @@ class AttendanceService:
         department: Optional[str] = None,
         work_mode: Optional[str] = None,
         search: Optional[str] = None,
+        current_user: Optional[dict] = None,
     ) -> Tuple[Optional[io.BytesIO], Optional[str]]:
         """
         Exports attendance records as a styled Excel workbook (.xlsx),
@@ -1875,6 +1877,9 @@ class AttendanceService:
                 return None, error
 
             records: List[Dict[str, Any]] = (result or {}).get("data", [])
+
+            if current_user is not None:
+                records = await filter_records_by_managed_departments(current_user, records)
 
             if search:
                 q = search.strip().lower()
