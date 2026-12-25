@@ -8,7 +8,8 @@ from app.database import (
     holidays_collection,
     attendance_collection,
     leave_comments_collection,
-    users_collection
+    users_collection,
+    wfh_requests_collection
 )
 from app.models import LeaveRequestCreate, LeaveRequestUpdate
 from app.utils import normalize, get_employee_basic_details, get_company_now
@@ -844,6 +845,216 @@ class LeaveRequestService:
                 },
             )
             return await LeaveRequestService.get(leave_request_id)
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
+    async def get_team_metrics(
+        employee_id: Optional[str] = None,
+        allowed_employee_ids: Optional[List[str]] = None,
+        exclude_employee_id: Optional[str] = None,
+        today: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            base_query: Dict[str, Any] = {"is_deleted": {"$ne": True}}
+
+            if allowed_employee_ids is not None:
+                scoped_ids = [
+                    eid for eid in allowed_employee_ids
+                    if not exclude_employee_id or eid != exclude_employee_id
+                ]
+                if employee_id:
+                    if employee_id not in scoped_ids:
+                        return {
+                            "total": 0,
+                            "pending": 0,
+                            "approved": 0,
+                            "rejected": 0,
+                            "cancelled": 0,
+                            "on_leave_today": 0,
+                            "compensation_pending": 0,
+                            "by_leave_type": [],
+                        }, None
+                    base_query["employee_id"] = employee_id
+                else:
+                    if not scoped_ids:
+                        return {
+                            "total": 0,
+                            "pending": 0,
+                            "approved": 0,
+                            "rejected": 0,
+                            "cancelled": 0,
+                            "on_leave_today": 0,
+                            "compensation_pending": 0,
+                            "by_leave_type": [],
+                        }, None
+                    base_query["employee_id"] = {"$in": scoped_ids}
+            elif employee_id:
+                base_query["employee_id"] = employee_id
+            elif exclude_employee_id:
+                base_query["employee_id"] = {"$ne": exclude_employee_id}
+
+            if not today:
+                today = (await get_company_now()).strftime("%Y-%m-%d")
+
+            pipeline = [
+                {"$match": base_query},
+                {
+                    "$facet": {
+                        "total": [{"$count": "count"}],
+                        "pending": [{"$match": {"status": "Pending"}}, {"$count": "count"}],
+                        "approved": [{"$match": {"status": "Approved"}}, {"$count": "count"}],
+                        "rejected": [{"$match": {"status": "Rejected"}}, {"$count": "count"}],
+                        "cancelled": [{"$match": {"status": "Cancelled"}}, {"$count": "count"}],
+                        "on_leave_today": [
+                            {
+                                "$match": {
+                                    "status": "Approved",
+                                    "leave_duration_type": {"$ne": "Permission"},
+                                    "start_date": {"$lte": today},
+                                    "end_date": {"$gte": today},
+                                }
+                            },
+                            {"$count": "count"},
+                        ],
+                        "compensation_pending": [
+                            {
+                                "$match": {
+                                    "status": "Approved",
+                                    "leave_duration_type": "Permission",
+                                    "is_compensated": {"$ne": True},
+                                }
+                            },
+                            {"$count": "count"},
+                        ],
+                        "by_leave_type": [
+                            {
+                                "$group": {
+                                    "_id": "$leave_type_id",
+                                    "total": {"$sum": 1},
+                                    "pending": {"$sum": {"$cond": [{"$eq": ["$status", "Pending"]}, 1, 0]}},
+                                    "approved": {"$sum": {"$cond": [{"$eq": ["$status", "Approved"]}, 1, 0]}},
+                                    "rejected": {"$sum": {"$cond": [{"$eq": ["$status", "Rejected"]}, 1, 0]}},
+                                    "total_days": {"$sum": {"$ifNull": ["$total_days", 0]}},
+                                }
+                            }
+                        ],
+                    }
+                },
+            ]
+
+            facet_cursor = await leave_requests_collection.aggregate(pipeline)
+            facet_result = await facet_cursor.to_list(length=1)
+            buckets = facet_result[0] if facet_result else {}
+
+            def _count(key: str) -> int:
+                items = buckets.get(key) or []
+                return int(items[0]["count"]) if items else 0
+
+            wfh_pipeline = [
+                {"$match": base_query},
+                {
+                    "$facet": {
+                        "total": [{"$count": "count"}],
+                        "pending": [{"$match": {"status": "Pending"}}, {"$count": "count"}],
+                        "approved": [{"$match": {"status": "Approved"}}, {"$count": "count"}],
+                        "rejected": [{"$match": {"status": "Rejected"}}, {"$count": "count"}],
+                        "permanent": [{"$match": {"request_type": "Permanent"}}, {"$count": "count"}],
+                        "temporary": [{"$match": {"request_type": "Temporary"}}, {"$count": "count"}],
+                        "active_today": [
+                            {
+                                "$match": {
+                                    "status": "Approved",
+                                    "$or": [
+                                        {"request_type": "Permanent", "start_date": {"$lte": today}},
+                                        {
+                                            "request_type": "Temporary",
+                                            "start_date": {"$lte": today},
+                                            "end_date": {"$gte": today},
+                                        },
+                                    ],
+                                }
+                            },
+                            {"$count": "count"},
+                        ],
+                    }
+                },
+            ]
+            wfh_facet_cursor = await wfh_requests_collection.aggregate(wfh_pipeline)
+            wfh_facet_result = await wfh_facet_cursor.to_list(length=1)
+            wfh_buckets = wfh_facet_result[0] if wfh_facet_result else {}
+
+            def _wfh_count(key: str) -> int:
+                items = wfh_buckets.get(key) or []
+                return int(items[0]["count"]) if items else 0
+
+            wfh_metrics = {
+                "total": _wfh_count("total"),
+                "pending": _wfh_count("pending"),
+                "approved": _wfh_count("approved"),
+                "rejected": _wfh_count("rejected"),
+                "permanent": _wfh_count("permanent"),
+                "temporary": _wfh_count("temporary"),
+                "active_today": _wfh_count("active_today"),
+            }
+
+            leave_types = await leave_types_collection.find(
+                {"is_deleted": {"$ne": True}}
+            ).to_list(length=None)
+            grouped_by_lt = {
+                str(item["_id"]): item
+                for item in (buckets.get("by_leave_type") or [])
+                if item.get("_id")
+            }
+
+            by_leave_type: List[dict] = []
+            seen_lt_ids = set()
+            for lt in leave_types:
+                lt_id = str(lt["_id"])
+                stats = grouped_by_lt.get(lt_id)
+                if not stats:
+                    continue
+                seen_lt_ids.add(lt_id)
+                by_leave_type.append({
+                    "leave_type_id": lt_id,
+                    "name": lt.get("name", ""),
+                    "code": lt.get("code", ""),
+                    "tracking_unit": lt.get("tracking_unit", "days"),
+                    "total": int(stats.get("total", 0)),
+                    "pending": int(stats.get("pending", 0)),
+                    "approved": int(stats.get("approved", 0)),
+                    "rejected": int(stats.get("rejected", 0)),
+                    "total_days": round(float(stats.get("total_days", 0.0)), 2),
+                })
+
+            for lt_id, stats in grouped_by_lt.items():
+                if lt_id not in seen_lt_ids:
+                    by_leave_type.append({
+                        "leave_type_id": lt_id,
+                        "name": "Other / Deleted",
+                        "code": "",
+                        "tracking_unit": "days",
+                        "total": int(stats.get("total", 0)),
+                        "pending": int(stats.get("pending", 0)),
+                        "approved": int(stats.get("approved", 0)),
+                        "rejected": int(stats.get("rejected", 0)),
+                        "total_days": round(float(stats.get("total_days", 0.0)), 2),
+                    })
+
+            by_leave_type.sort(key=lambda x: (-x["total"], x["name"].lower()))
+
+            return {
+                "total": _count("total"),
+                "pending": _count("pending"),
+                "approved": _count("approved"),
+                "rejected": _count("rejected"),
+                "cancelled": _count("cancelled"),
+                "on_leave_today": _count("on_leave_today"),
+                "compensation_pending": _count("compensation_pending"),
+                "by_leave_type": by_leave_type,
+                "wfh": wfh_metrics,
+            }, None
         except Exception as e:
             traceback.print_exc()
             return None, str(e)

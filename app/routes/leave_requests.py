@@ -251,6 +251,57 @@ async def get_leave_requests(
     return success_response(message="Leave requests fetched successfully", data=data, meta=meta)
 
 
+@router.get("/metrics")
+async def get_leave_metrics(
+    id: Optional[str] = None,
+    current_user: dict = Depends(get_current_user)
+):
+    role_val = current_user.get("role")
+    user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
+    user_perms = current_user.get("permissions", [])
+    can_view_team = (
+        user_role == "admin"
+        or "all_leave:access" in user_perms
+        or "all_leave:view" in user_perms
+    )
+    if not can_view_team:
+        return error_response(
+            message="Only administrators or authorized managers can view leave metrics.",
+            status_code=403
+        )
+
+    allowed_employee_ids = None
+    exclude_employee_id = None
+    accessible_dept_ids = get_accessible_department_ids(current_user)
+    if accessible_dept_ids is not None:
+        dept_emps = await employees_collection.find(
+            {
+                "$or": [
+                    {"department_id": {"$in": accessible_dept_ids}},
+                    {"designation_id": {"$in": accessible_dept_ids}},
+                ],
+                "is_deleted": {"$ne": True},
+            },
+            {"_id": 1},
+        ).to_list(length=None)
+        allowed_employee_ids = [str(e["_id"]) for e in dept_emps]
+        own_emp_id = str(current_user.get("employee_id") or "")
+        if own_emp_id:
+            exclude_employee_id = own_emp_id
+
+    today = (await get_company_now()).strftime("%Y-%m-%d")
+    metrics, error = await LeaveRequestService.get_team_metrics(
+        employee_id=id,
+        allowed_employee_ids=allowed_employee_ids,
+        exclude_employee_id=exclude_employee_id,
+        today=today,
+    )
+    if error:
+        return error_response(message=f"Failed to fetch leave metrics: {error}", status_code=500)
+
+    return success_response(message="Leave metrics fetched successfully", data=metrics)
+
+
 @router.get("/{leave_request_id}")
 async def get_leave_request(
     leave_request_id: str,

@@ -18,6 +18,28 @@ def _calculate_shift_duration(start_time: str, end_time: str) -> float:
         return 9.00
 
 
+def _calculate_total_break_duration(breaks: Optional[List[dict]]) -> int:
+    total_minutes = 0
+    for b in breaks or []:
+        start_time = b.get("start_time")
+        end_time = b.get("end_time")
+        if not start_time or not end_time:
+            b["duration_minutes"] = 0
+            continue
+        try:
+            b_start = datetime.strptime(start_time, "%H:%M")
+            b_end = datetime.strptime(end_time, "%H:%M")
+            if b_end < b_start:
+                b_end += timedelta(days=1)
+            mins = int((b_end - b_start).total_seconds() // 60)
+            b["duration_minutes"] = mins
+            total_minutes += mins
+        except Exception:
+            b["duration_minutes"] = 0
+            continue
+    return total_minutes
+
+
 class ShiftService:
 
     @staticmethod
@@ -26,6 +48,7 @@ class ShiftService:
             data = shift_in.dict()
             if data.get("shift_duration") is None:
                 data["shift_duration"] = _calculate_shift_duration(data["start_time"], data["end_time"])
+            data["total_break_duration"] = _calculate_total_break_duration(data.get("breaks"))
             data["is_deleted"] = False
             data["deleted_at"] = None
             data["created_at"] = datetime.utcnow()
@@ -89,6 +112,8 @@ class ShiftService:
                         s_time = update_data.get("start_time", existing.get("start_time", "09:00"))
                         e_time = update_data.get("end_time", existing.get("end_time", "18:00"))
                         update_data["shift_duration"] = _calculate_shift_duration(s_time, e_time)
+                if "breaks" in update_data:
+                    update_data["total_break_duration"] = _calculate_total_break_duration(update_data.get("breaks"))
                 update_data["updated_at"] = datetime.utcnow()
                 result = await shifts_collection.update_one(
                     {"_id": ObjectId(shift_id), "is_deleted": {"$ne": True}},

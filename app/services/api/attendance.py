@@ -18,7 +18,8 @@ from app.database import (
     system_configurations_collection,
     leave_requests_collection,
     leave_types_collection,
-    pending_biometric_logs_collection
+    pending_biometric_logs_collection,
+    biometric_logs_collection,
 )
 from app.models import (
     AttendanceCreate,
@@ -481,6 +482,54 @@ class AttendanceService:
         return start_dt.strftime("%Y-%m"), start_dt.strftime("%Y-%m-%d"), last_day.strftime("%Y-%m-%d")
 
     @staticmethod
+    def _resolve_date_range(
+        month: Optional[str],
+        start_date: Optional[str],
+        end_date: Optional[str],
+        reference_dt: datetime,
+    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+        """Return (resolved_month, start_date, end_date, error) for a date range or month."""
+        has_start = bool(start_date and str(start_date).strip())
+        has_end = bool(end_date and str(end_date).strip())
+        if not has_start and not has_end:
+            resolved_month, m_start, m_end = AttendanceService._resolve_month_range(month, reference_dt)
+            return resolved_month, m_start, m_end, None
+
+        def _parse_date(val: str, label: str) -> Tuple[Optional[datetime], Optional[str]]:
+            try:
+                return datetime.strptime(val.strip(), "%Y-%m-%d"), None
+            except ValueError:
+                return None, f"Invalid {label} format. Use YYYY-MM-DD."
+
+        today_dt = reference_dt.replace(tzinfo=None)
+        start_dt = None
+        end_dt = None
+
+        if has_start:
+            start_dt, err = _parse_date(str(start_date), "start_date")
+            if err:
+                return None, None, None, err
+        if has_end:
+            end_dt, err = _parse_date(str(end_date), "end_date")
+            if err:
+                return None, None, None, err
+
+        if start_dt is not None and end_dt is None:
+            end_dt = today_dt
+        elif end_dt is not None and start_dt is None:
+            start_dt = end_dt.replace(day=1)
+
+        if start_dt > end_dt:
+            return None, None, None, "start_date cannot be after end_date."
+
+        return (
+            start_dt.strftime("%Y-%m"),
+            start_dt.strftime("%Y-%m-%d"),
+            end_dt.strftime("%Y-%m-%d"),
+            None,
+        )
+
+    @staticmethod
     def _build_status_filter(status: Optional[str]) -> Optional[Dict[str, Any]]:
         """Build a MongoDB filter matching both primary status and detailed attendance_status."""
         if not status:
@@ -762,6 +811,8 @@ class AttendanceService:
     @staticmethod
     async def get_metrics(
         month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
         employee_id: Optional[Any] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
@@ -769,13 +820,17 @@ class AttendanceService:
         scope: str = "admin",
         managed_department_ids: Optional[List[str]] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
-        """Compute today, selected month, and optional year-to-date attendance metrics."""
+        """Compute today, selected month/date-range, and optional year-to-date attendance metrics."""
         try:
             tz_name = await get_company_timezone_name()
             company_now = await get_company_now()
             today_str = company_now.strftime("%Y-%m-%d")
 
-            resolved_month, month_start, month_end = AttendanceService._resolve_month_range(month, company_now)
+            resolved_month, month_start, month_end, date_err = AttendanceService._resolve_date_range(
+                month, start_date, end_date, company_now
+            )
+            if date_err:
+                return None, date_err
             year_str = resolved_month[:4]
             year_start = f"{year_str}-01-01"
             year_end = f"{year_str}-12-31"
@@ -808,6 +863,8 @@ class AttendanceService:
                     "scope": scope,
                     "filters": {
                         "month": resolved_month,
+                        "start_date": start_date,
+                        "end_date": end_date,
                         "department": department,
                         "employee_id": None,
                         "status": status,
@@ -827,7 +884,13 @@ class AttendanceService:
                 }, None
 
             date_window = (
-                {"$or": [{"date": {"$gte": year_start, "$lte": year_end}}, {"date": today_str}]}
+                {
+                    "$or": [
+                        {"date": {"$gte": year_start, "$lte": year_end}},
+                        {"date": {"$gte": month_start, "$lte": month_end}},
+                        {"date": today_str},
+                    ]
+                }
                 if include_year
                 else {"$or": [{"date": {"$gte": month_start, "$lte": month_end}}, {"date": today_str}]}
             )
@@ -899,6 +962,8 @@ class AttendanceService:
                 "scope": scope,
                 "filters": {
                     "month": resolved_month,
+                    "start_date": start_date,
+                    "end_date": end_date,
                     "department": department,
                     "employee_id": filter_emp_val,
                     "status": status,
@@ -923,17 +988,23 @@ class AttendanceService:
     @staticmethod
     async def list(
         month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             company_now = await get_company_now()
-            _, start_date, end_date = AttendanceService._resolve_month_range(month, company_now)
+            _, resolved_start, resolved_end, date_err = AttendanceService._resolve_date_range(
+                month, start_date, end_date, company_now
+            )
+            if date_err:
+                return None, date_err
 
             conditions: List[Dict[str, Any]] = [
                 {"is_deleted": {"$ne": True}},
-                {"date": {"$gte": start_date, "$lte": end_date}},
+                {"date": {"$gte": resolved_start, "$lte": resolved_end}},
             ]
 
             if employee_id:
@@ -1038,11 +1109,16 @@ class AttendanceService:
     @staticmethod
     async def get_employee_attendance(
         employee_id: str,
-        month: Optional[str] = None
+        month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             return await AttendanceService.list(
-                month=month, employee_id=employee_id
+                month=month,
+                start_date=start_date,
+                end_date=end_date,
+                employee_id=employee_id,
             )
         except Exception as e:
             traceback.print_exc()
@@ -1137,14 +1213,323 @@ class AttendanceService:
             traceback.print_exc()
             return None, str(e)
 
+    _biometric_indexes_ready = False
+    BIOMETRIC_DEBOUNCE_SECONDS = 120
+
+    @staticmethod
+    async def _ensure_biometric_indexes() -> None:
+        if AttendanceService._biometric_indexes_ready:
+            return
+        try:
+            await biometric_logs_collection.create_index(
+                [("biometric_id", 1), ("timestamp_utc", 1), ("punch", 1)],
+                unique=True,
+                name="uniq_biometric_punch",
+            )
+            await biometric_logs_collection.create_index(
+                [("employee_id", 1), ("date", 1), ("timestamp_utc", 1)],
+                name="idx_biometric_emp_date_ts",
+            )
+            AttendanceService._biometric_indexes_ready = True
+        except Exception:
+            traceback.print_exc()
+
+    @staticmethod
+    async def _recompute_attendance_from_biometric_logs(
+        employee: dict, date_str: str, tz_name: str
+    ) -> bool:
+        """
+        Deterministically rebuild an employee's attendance record for a date from
+        all stored raw biometric punches (supports 0=IN / 1=OUT devices).
+        - First IN becomes clock_in.
+        - Intermediate OUT -> IN pairs become biometric breaks (source="biometric").
+        - Final OUT (if after last IN) becomes clock_out; otherwise clock_out is None
+          so the employee remains active and manual breaks work again.
+        - total_work_hours uses gross duration (clock_out - clock_in) to match web/mobile logic.
+        """
+        employee_id = str(employee["_id"])
+        tz = resolve_timezone(tz_name)
+
+        raw_logs = await biometric_logs_collection.find(
+            {"employee_id": employee_id, "date": date_str}
+        ).to_list(length=None)
+        if not raw_logs:
+            return False
+
+        parsed_logs = []
+        for doc in raw_logs:
+            ts_str = doc.get("timestamp_utc") or doc.get("timestamp")
+            if not ts_str:
+                continue
+            try:
+                ts_dt = parse_to_utc_datetime(ts_str, tz_name)
+                normalized_ts = ts_dt.isoformat().replace("+00:00", "Z")
+            except Exception:
+                continue
+            punch_raw = str(doc.get("punch")).strip() if doc.get("punch") is not None else None
+            parsed_logs.append((ts_dt, normalized_ts, punch_raw))
+
+        if not parsed_logs:
+            return False
+
+        parsed_logs.sort(key=lambda x: x[0])
+
+        # Build debounced alternating IN/OUT sequence
+        events: List[Tuple[datetime, str, str]] = []
+        debounce_s = AttendanceService.BIOMETRIC_DEBOUNCE_SECONDS
+
+        for ts_dt, normalized_ts, punch_raw in parsed_logs:
+            if punch_raw == "0":
+                direction = "in"
+            elif punch_raw == "1":
+                direction = "out"
+            else:
+                direction = "in" if (not events or events[-1][2] == "out") else "out"
+
+            if not events:
+                if direction == "in":
+                    events.append((ts_dt, normalized_ts, direction))
+                continue
+
+            prev_dt, _, prev_dir = events[-1]
+            gap_seconds = (ts_dt - prev_dt).total_seconds()
+
+            if direction == prev_dir:
+                if direction == "out":
+                    # Keep the latest OUT timestamp for the same exit session
+                    events[-1] = (ts_dt, normalized_ts, direction)
+                # For duplicate IN without an intervening OUT, keep the earliest IN
+                continue
+
+            if prev_dir == "in" and direction == "out" and gap_seconds < debounce_s:
+                # Ignore accidental OUT double-tap right after clocking in
+                continue
+
+            if prev_dir == "out" and direction == "in" and gap_seconds < debounce_s:
+                # Cancel a brief OUT -> IN bounce instead of creating a sub-2-min break
+                events.pop()
+                continue
+
+            events.append((ts_dt, normalized_ts, direction))
+
+        if not events:
+            return False
+
+        clock_in_dt, clock_in_str, _ = events[0]
+        clock_out_dt: Optional[datetime] = None
+        clock_out_str: Optional[str] = None
+        biometric_breaks: List[dict] = []
+
+        idx = 1
+        while idx < len(events):
+            out_dt, out_str, ev_dir = events[idx]
+            if ev_dir != "out":
+                idx += 1
+                continue
+            if idx + 1 < len(events) and events[idx + 1][2] == "in":
+                in_dt, in_str, _ = events[idx + 1]
+                duration_minutes = round((in_dt - out_dt).total_seconds() / 60, 2)
+                biometric_breaks.append({
+                    "id": str(uuid.uuid5(
+                        uuid.NAMESPACE_DNS,
+                        f"{employee_id}:{date_str}:{out_str}:{in_str}"
+                    )),
+                    "break_type": "Biometric Break",
+                    "start_time": out_str,
+                    "end_time": in_str,
+                    "duration_minutes": duration_minutes,
+                    "source": "biometric",
+                    "notes": "Auto-derived from biometric punch logs",
+                })
+                idx += 2
+            else:
+                clock_out_dt = out_dt
+                clock_out_str = out_str
+                idx += 1
+
+        attendance = await attendance_collection.find_one(
+            {"employee_id": employee_id, "date": date_str}
+        )
+
+        # Preserve manual breaks logged via web/mobile; replace only biometric-derived breaks
+        existing_breaks = list((attendance or {}).get("breaks") or [])
+        manual_breaks = [b for b in existing_breaks if b.get("source") != "biometric"]
+
+        # Auto-close any open manual break when a biometric clock_out is active
+        if clock_out_str and any(not b.get("end_time") for b in manual_breaks):
+            closed_manual, _, _, close_err = AttendanceService._close_active_break(
+                manual_breaks, clock_out_str
+            )
+            if not close_err:
+                manual_breaks = closed_manual
+
+        merged_breaks = manual_breaks + biometric_breaks
+        try:
+            merged_breaks.sort(key=lambda b: parse_to_utc_datetime(b["start_time"], tz_name))
+        except Exception:
+            pass
+
+        total_break_hours = round(
+            sum(float(b.get("duration_minutes", 0.0)) for b in merged_breaks) / 60, 2
+        )
+        is_on_break = bool(not clock_out_str and any(not b.get("end_time") for b in merged_breaks))
+
+        # Gross work hours (clock_out - clock_in), matching web/mobile clock_out logic
+        total_work_hours = 0.0
+        if clock_out_dt and clock_out_dt > clock_in_dt:
+            total_work_hours = round((clock_out_dt - clock_in_dt).total_seconds() / 3600, 2)
+
+        # Shift / late / leave status calculation based on first clock_in
+        shift = None
+        shift_id = employee.get("shift_id")
+        if shift_id and ObjectId.is_valid(shift_id):
+            shift = await shifts_collection.find_one({"_id": ObjectId(shift_id)})
+
+        if not shift and employee.get("department"):
+            dept = await departments_collection.find_one({"name": employee.get("department")})
+            if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
+                shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
+
+        work_start_time = "09:00"
+        work_end_time = "18:00"
+        late_grace_period = 15
+
+        if shift:
+            work_start_time = shift.get("start_time", "09:00")
+            work_end_time = shift.get("end_time", "18:00")
+            late_grace_period = shift.get("late_threshold_minutes", 15)
+
+        def _bio_parse_time(t_str, fallback="09:00"):
+            for fmt in ("%H:%M", "%H:%M:%S"):
+                try:
+                    return datetime.strptime(t_str, fmt).time()
+                except ValueError:
+                    pass
+            return datetime.strptime(fallback, "%H:%M").time()
+
+        work_start = _bio_parse_time(work_start_time, "09:00")
+        work_end = _bio_parse_time(work_end_time, "18:00")
+
+        s_min = work_start.hour * 60 + work_start.minute
+        e_min = work_end.hour * 60 + work_end.minute
+        mid_min = s_min + (e_min - s_min) // 2
+        mid_h, mid_m = divmod(mid_min, 60)
+        mid_shift_time = _time(mid_h, mid_m)
+
+        clock_in_local_time = clock_in_dt.astimezone(tz).time()
+        approved_leave = await leave_requests_collection.find_one({
+            "employee_id": employee_id,
+            "status": "Approved",
+            "start_date": {"$lte": date_str},
+            "end_date": {"$gte": date_str},
+        })
+
+        leave_duration_type = approved_leave.get("leave_duration_type") if approved_leave else None
+        half_day_session = approved_leave.get("half_day_session") if approved_leave else None
+
+        leave_type_code = None
+        if approved_leave and approved_leave.get("leave_type_id") and ObjectId.is_valid(approved_leave["leave_type_id"]):
+            lt = await leave_types_collection.find_one({"_id": ObjectId(approved_leave["leave_type_id"])})
+            if lt:
+                leave_type_code = lt.get("code")
+
+        effective_start = work_start
+        if leave_duration_type == "Half Day" and half_day_session == "First Half":
+            effective_start = mid_shift_time
+
+        is_late = False
+        ci_min = clock_in_local_time.hour * 60 + clock_in_local_time.minute
+        es_min = effective_start.hour * 60 + effective_start.minute
+        if ci_min > es_min:
+            minutes_late = ci_min - es_min
+            if minutes_late > late_grace_period:
+                is_late = True
+
+        is_permission = False
+        is_half_day = False
+
+        if leave_duration_type == "Permission":
+            is_permission = True
+            attendance_status = "Permission"
+        elif leave_duration_type == "Half Day":
+            is_half_day = True
+            attendance_status = "Half Day"
+        elif is_late:
+            attendance_status = "Late"
+        else:
+            attendance_status = "Ontime"
+
+        common_fields = {
+            "clock_in": clock_in_str,
+            "clock_out": clock_out_str,
+            "total_work_hours": total_work_hours,
+            "breaks": merged_breaks,
+            "total_break_hours": total_break_hours,
+            "is_on_break": is_on_break,
+            "device_type": "Biometric",
+            "location": "At Office",
+            "is_late": is_late,
+            "updated_at": datetime.utcnow(),
+        }
+
+        if attendance:
+            is_full_day_leave_bio = (
+                attendance.get("status") == "Leave"
+                and leave_duration_type not in ["Half Day", "Permission"]
+            )
+            if is_full_day_leave_bio:
+                await attendance_collection.update_one(
+                    {"_id": attendance["_id"]},
+                    {
+                        "$set": {
+                            **common_fields,
+                            "notes": "Clocked in via Biometric while on Full Day Leave – balance preserved",
+                        }
+                    },
+                )
+            else:
+                await attendance_collection.update_one(
+                    {"_id": attendance["_id"]},
+                    {
+                        "$set": {
+                            **common_fields,
+                            "status": "Present",
+                            "attendance_status": attendance_status,
+                            "is_permission": is_permission,
+                            "is_half_day": is_half_day,
+                            "leave_type_code": leave_type_code,
+                        }
+                    },
+                )
+        else:
+            new_record = {
+                "employee_id": employee_id,
+                "date": date_str,
+                **common_fields,
+                "status": "Present",
+                "attendance_status": attendance_status,
+                "is_permission": is_permission,
+                "is_half_day": is_half_day,
+                "leave_type_code": leave_type_code,
+                "shift_id": str(shift["_id"]) if shift else None,
+                "is_deleted": False,
+                "deleted_at": None,
+                "created_at": datetime.utcnow(),
+            }
+            await attendance_collection.insert_one(new_record)
+
+        return True
+
     @staticmethod
     async def bulk_sync_biometric_logs(logs: List[BiometricLogItem]) -> Tuple[Optional[dict], Optional[str]]:
         try:
+            await AttendanceService._ensure_biometric_indexes()
             processed_count = 0
             errors = []
             sorted_logs = sorted(logs, key=lambda x: x.timestamp)
             tz_name = await get_company_timezone_name()
             tz = resolve_timezone(tz_name)
+            affected_days: Dict[Tuple[str, str], dict] = {}
 
             for log in sorted_logs:
                 try:
@@ -1157,8 +1542,11 @@ class AttendanceService:
                     date_str = log_time_local.strftime("%Y-%m-%d")
                     time_str = log_time_utc.isoformat().replace("+00:00", "Z")
                     bio_id_str = str(log.user_id).strip()
+                    punch_val = str(log.punch).strip() if log.punch is not None else None
 
-                    employee = await employees_collection.find_one({"biometric_id": bio_id_str, "is_deleted": {"$ne": True}})
+                    employee = await employees_collection.find_one(
+                        {"biometric_id": bio_id_str, "is_deleted": {"$ne": True}}
+                    )
                     if not employee:
                         pending_log = {
                             "user_id": bio_id_str,
@@ -1178,192 +1566,45 @@ class AttendanceService:
                         continue
 
                     employee_id = str(employee["_id"])
-                    attendance = await attendance_collection.find_one({"employee_id": employee_id, "date": date_str})
-
-                    punch_val = str(log.punch).strip() if log.punch is not None else None
-                    is_in_event = (punch_val == "0")
-                    is_out_event = (punch_val == "1")
-
-                    if not is_in_event and not is_out_event:
-                        is_in_event = not attendance or not attendance.get("clock_in")
-                        is_out_event = not is_in_event
-
-                    if is_in_event:
-                        if attendance and attendance.get("clock_in"):
-                            continue
-
-                        shift = None
-                        shift_id = employee.get("shift_id")
-                        if shift_id and ObjectId.is_valid(shift_id):
-                            shift = await shifts_collection.find_one({"_id": ObjectId(shift_id)})
-
-                        if not shift and employee.get("department"):
-                            dept = await departments_collection.find_one({"name": employee.get("department")})
-                            if dept and dept.get("default_shift_id") and ObjectId.is_valid(dept["default_shift_id"]):
-                                shift = await shifts_collection.find_one({"_id": ObjectId(dept["default_shift_id"])})
-
-                        work_start_time = "09:00"
-                        work_end_time = "18:00"
-                        late_grace_period = 15
-
-                        if shift:
-                            work_start_time = shift.get("start_time", "09:00")
-                            work_end_time = shift.get("end_time", "18:00")
-                            late_grace_period = shift.get("late_threshold_minutes", 15)
-
-                        def _bio_parse_time(t_str, fallback="09:00"):
-                            for fmt in ("%H:%M", "%H:%M:%S"):
-                                try:
-                                    return datetime.strptime(t_str, fmt).time()
-                                except ValueError:
-                                    pass
-                            return datetime.strptime(fallback, "%H:%M").time()
-
-                        work_start = _bio_parse_time(work_start_time, "09:00")
-                        work_end = _bio_parse_time(work_end_time, "18:00")
-
-                        s_min = work_start.hour * 60 + work_start.minute
-                        e_min = work_end.hour * 60 + work_end.minute
-                        mid_min = s_min + (e_min - s_min) // 2
-                        mid_h, mid_m = divmod(mid_min, 60)
-                        mid_shift_time = _time(mid_h, mid_m)
-
-                        clock_in_time = log_time_local.time()
-                        approved_leave = await leave_requests_collection.find_one({
-                            "employee_id": employee_id,
-                            "status": "Approved",
-                            "start_date": {"$lte": date_str},
-                            "end_date": {"$gte": date_str},
-                        })
-
-                        leave_duration_type = approved_leave.get("leave_duration_type") if approved_leave else None
-                        half_day_session = approved_leave.get("half_day_session") if approved_leave else None
-
-                        leave_type_code = None
-                        if approved_leave and approved_leave.get("leave_type_id") and ObjectId.is_valid(approved_leave["leave_type_id"]):
-                            lt = await leave_types_collection.find_one({"_id": ObjectId(approved_leave["leave_type_id"])})
-                            if lt:
-                                leave_type_code = lt.get("code")
-
-                        effective_start = work_start
-                        if leave_duration_type == "Half Day" and half_day_session == "First Half":
-                            effective_start = mid_shift_time
-
-                        is_late = False
-                        ci_min = clock_in_time.hour * 60 + clock_in_time.minute
-                        es_min = effective_start.hour * 60 + effective_start.minute
-                        if ci_min > es_min:
-                            minutes_late = ci_min - es_min
-                            if minutes_late > late_grace_period:
-                                is_late = True
-
-                        is_permission = False
-                        is_half_day = False
-
-                        if leave_duration_type == "Permission":
-                            is_permission = True
-                            attendance_status = "Permission"
-                        elif leave_duration_type == "Half Day":
-                            is_half_day = True
-                            attendance_status = "Half Day"
-                        elif is_late:
-                            attendance_status = "Late"
-                        else:
-                            attendance_status = "Ontime"
-
-                        if attendance:
-                            is_full_day_leave_bio = (
-                                attendance.get("status") == "Leave"
-                                and leave_duration_type not in ["Half Day", "Permission"]
-                            )
-                            if is_full_day_leave_bio:
-                                await attendance_collection.update_one(
-                                    {"_id": attendance["_id"]},
-                                    {
-                                        "$set": {
-                                            "clock_in": time_str,
-                                            "device_type": "Biometric",
-                                            "location": "At Office",
-                                            "is_late": is_late,
-                                            "notes": "Clocked in via Biometric while on Full Day Leave – balance preserved",
-                                            "updated_at": datetime.utcnow(),
-                                        }
-                                    }
-                                )
-                            else:
-                                await attendance_collection.update_one(
-                                    {"_id": attendance["_id"]},
-                                    {
-                                        "$set": {
-                                            "clock_in": time_str,
-                                            "status": "Present",
-                                            "attendance_status": attendance_status,
-                                            "is_late": is_late,
-                                            "is_permission": is_permission,
-                                            "is_half_day": is_half_day,
-                                            "leave_type_code": leave_type_code,
-                                            "device_type": "Biometric",
-                                            "location": "At Office",
-                                            "updated_at": datetime.utcnow(),
-                                        }
-                                    }
-                                )
-                        else:
-                            new_record = {
-                                "employee_id": employee_id,
-                                "date": date_str,
-                                "clock_in": time_str,
-                                "device_type": "Biometric",
-                                "location": "At Office",
-                                "status": "Present",
-                                "attendance_status": attendance_status,
-                                "is_late": is_late,
-                                "is_permission": is_permission,
-                                "is_half_day": is_half_day,
-                                "leave_type_code": leave_type_code,
-                                "shift_id": str(shift["_id"]) if shift else None,
-                                "is_deleted": False,
-                                "deleted_at": None,
-                                "created_at": datetime.utcnow(),
-                            }
-                            await attendance_collection.insert_one(new_record)
-
-                        processed_count += 1
-
-                    elif is_out_event:
-                        if not attendance or not attendance.get("clock_in"):
-                            continue
-
-                        clock_in_time_dt = parse_to_utc_datetime(attendance["clock_in"], tz_name)
-                        if log_time_utc > clock_in_time_dt:
-                            should_update = True
-                            if attendance.get("clock_out"):
-                                current_clock_out = parse_to_utc_datetime(attendance["clock_out"], tz_name)
-                                if log_time_utc <= current_clock_out:
-                                    should_update = False
-
-                            if should_update:
-                                work_duration = log_time_utc - clock_in_time_dt
-                                total_hours = round(work_duration.total_seconds() / 3600, 2)
-                                await attendance_collection.update_one(
-                                    {"_id": attendance["_id"]},
-                                    {
-                                        "$set": {
-                                            "clock_out": time_str,
-                                            "total_work_hours": total_hours,
-                                            "device_type": "Biometric",
-                                            "location": "At Office",
-                                            "updated_at": datetime.utcnow(),
-                                        }
-                                    }
-                                )
-                                processed_count += 1
+                    raw_doc = {
+                        "employee_id": employee_id,
+                        "biometric_id": bio_id_str,
+                        "date": date_str,
+                        "timestamp": log.timestamp,
+                        "timestamp_utc": time_str,
+                        "punch": punch_val,
+                        "status": log.status,
+                        "created_at": datetime.utcnow(),
+                    }
+                    await biometric_logs_collection.update_one(
+                        {
+                            "biometric_id": bio_id_str,
+                            "timestamp_utc": time_str,
+                            "punch": punch_val,
+                        },
+                        {"$setOnInsert": raw_doc},
+                        upsert=True,
+                    )
+                    affected_days[(employee_id, date_str)] = employee
+                    processed_count += 1
                 except Exception as e:
                     errors.append(f"Error processing log for {log.user_id}: {str(e)}")
                     continue
 
+            recomputed_days = 0
+            for (employee_id, date_str), employee in affected_days.items():
+                try:
+                    updated = await AttendanceService._recompute_attendance_from_biometric_logs(
+                        employee, date_str, tz_name
+                    )
+                    if updated:
+                        recomputed_days += 1
+                except Exception as e:
+                    errors.append(f"Error recomputing attendance for {employee_id} on {date_str}: {str(e)}")
+
             return {
                 "processed": processed_count,
+                "recomputed_days": recomputed_days,
                 "total_received": len(logs),
                 "errors": errors,
             }, None
@@ -1654,6 +1895,8 @@ class AttendanceService:
     @staticmethod
     async def export_attendance_excel(
         month: Optional[str] = None,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
@@ -1666,6 +1909,8 @@ class AttendanceService:
         try:
             result, error = await AttendanceService.list(
                 month=month,
+                start_date=start_date,
+                end_date=end_date,
                 employee_id=employee_id,
                 status=status,
                 department=department,
@@ -1683,6 +1928,272 @@ class AttendanceService:
                     or q in str((r.get("employee_details") or {}).get("employee_no_id", "")).lower()
                 ]
 
+            import calendar
+            from datetime import date as date_cls, timedelta
+
+            def _parse_date_str(val: Optional[str]) -> Optional[date_cls]:
+                if not val:
+                    return None
+                try:
+                    return datetime.strptime(val.strip()[:10], "%Y-%m-%d").date()
+                except Exception:
+                    return None
+
+            # Determine date range for matrix columns
+            parsed_start = _parse_date_str(start_date)
+            parsed_end = _parse_date_str(end_date)
+            if parsed_start and parsed_end:
+                range_start, range_end = parsed_start, parsed_end
+            elif parsed_start:
+                last_day = calendar.monthrange(parsed_start.year, parsed_start.month)[1]
+                range_start = parsed_start
+                range_end = date_cls(parsed_start.year, parsed_start.month, last_day)
+            elif parsed_end:
+                range_start = date_cls(parsed_end.year, parsed_end.month, 1)
+                range_end = parsed_end
+            else:
+                period_str = month or datetime.utcnow().strftime("%Y-%m")
+                try:
+                    yr, mo = [int(p) for p in period_str.split("-")[:2]]
+                except Exception:
+                    now_dt = datetime.utcnow()
+                    yr, mo = now_dt.year, now_dt.month
+                last_day = calendar.monthrange(yr, mo)[1]
+                range_start = date_cls(yr, mo, 1)
+                range_end = date_cls(yr, mo, last_day)
+
+            all_dates: List[date_cls] = []
+            cur_d = range_start
+            while cur_d <= range_end:
+                all_dates.append(cur_d)
+                cur_d += timedelta(days=1)
+
+            # Group records by employee -> date string
+            emp_map: Dict[str, Dict[str, Any]] = {}
+            for r in records:
+                emp = r.get("employee_details") or {}
+                emp_key = str(emp.get("id") or emp.get("employee_no_id") or emp.get("name") or "unknown")
+                if emp_key not in emp_map:
+                    emp_map[emp_key] = {
+                        "name": emp.get("name") or "Employee",
+                        "employee_no_id": emp.get("employee_no_id") or "-",
+                        "by_date": {},
+                    }
+                r_date = str(r.get("date") or "")[:10]
+                if r_date:
+                    emp_map[emp_key]["by_date"][r_date] = r
+
+            employees_sorted = sorted(
+                emp_map.values(),
+                key=lambda e: (e["employee_no_id"], e["name"].lower()),
+            )
+
+            def _status_marker(item: Optional[Dict[str, Any]], is_weekend: bool) -> Tuple[str, str, Optional[str]]:
+                """Returns (symbol, font_color_hex, optional_fill_hex)."""
+                if not item:
+                    return ("-", "94A3B8", None) if is_weekend else ("", "94A3B8", None)
+
+                primary = str(item.get("status") or "").strip()
+                sub = str(item.get("attendance_status") or "").strip()
+                type_code = str(item.get("leave_type_code") or "").strip()
+
+                if primary == "Present":
+                    if sub == "Half Day" or item.get("is_half_day"):
+                        return ("½", "2563EB", "EFF6FF")
+                    if sub == "Permission" or item.get("is_permission"):
+                        return ("PR", "7C3AED", "F5F3FF")
+                    if sub == "Late" or item.get("is_late"):
+                        return ("L", "D97706", "FFFBEB")
+                    return ("✓", "059669", "ECFDF5")
+                if primary == "Late":
+                    return ("L", "D97706", "FFFBEB")
+                if primary == "Half-Day" or primary == "Half Day":
+                    return ("½", "2563EB", "EFF6FF")
+                if primary == "Absent":
+                    return ("A", "DC2626", "FEF2F2")
+                if primary == "Leave" or primary == "On Leave":
+                    if sub == "Half Day":
+                        return ("½", "D97706", "FFFBEB")
+                    return (type_code or "LV", "D97706", "FFFBEB")
+                if primary == "Holiday":
+                    return ("H", "4F46E5", "EEF2FF")
+                return ("-", "64748B", None)
+
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "Attendance Calendar"
+            ws.views.sheetView[0].showGridLines = True
+
+            # Styles definition
+            title_font = Font(name="Calibri", size=14, bold=True, color="1E293B")
+            meta_font = Font(name="Calibri", size=10, italic=True, color="64748B")
+            legend_font = Font(name="Calibri", size=9, color="475569")
+
+            header_font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+            weekend_header_fill = PatternFill(start_color="4C1D2D", end_color="4C1D2D", fill_type="solid")
+
+            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+            zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+            weekend_cell_fill = PatternFill(start_color="FDF2F4", end_color="FDF2F4", fill_type="solid")
+
+            emp_name_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+            thin_border = Border(
+                left=Side(style="thin", color="E2E8F0"),
+                right=Side(style="thin", color="E2E8F0"),
+                top=Side(style="thin", color="E2E8F0"),
+                bottom=Side(style="thin", color="E2E8F0"),
+            )
+
+            align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            summary_headers = [
+                ("PRESENT", "059669", "ECFDF5"),
+                ("LATE", "D97706", "FFFBEB"),
+                ("HALF DAY", "2563EB", "EFF6FF"),
+                ("PERM.", "7C3AED", "F5F3FF"),
+                ("ABSENT", "DC2626", "FEF2F2"),
+                ("LEAVE", "D97706", "FFFBEB"),
+                ("HOLIDAY", "4F46E5", "EEF2FF"),
+            ]
+            summary_start_col = 2 + len(all_dates)
+            total_cols = 1 + len(all_dates) + len(summary_headers)
+
+            # Title & Metadata rows
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+            title_cell = ws.cell(row=1, column=1, value="Attendance Calendar Report")
+            title_cell.font = title_font
+            title_cell.alignment = align_left
+            ws.row_dimensions[1].height = 24
+
+            period_label = (
+                f"{range_start.strftime('%Y-%m-%d')} to {range_end.strftime('%Y-%m-%d')}"
+                if (start_date or end_date)
+                else range_start.strftime("%B %Y")
+            )
+            meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Employees: {len(employees_sorted)}"
+            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=total_cols)
+            meta_cell = ws.cell(row=2, column=1, value=meta_text)
+            meta_cell.font = meta_font
+            meta_cell.alignment = align_left
+            ws.row_dimensions[2].height = 18
+
+            legend_text = "Legend:   ✓ = Present (On Time)   |   L = Late   |   ½ = Half Day   |   PR = Permission   |   A = Absent   |   LV = Leave   |   H = Holiday   |   - = Weekend"
+            ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=total_cols)
+            legend_cell = ws.cell(row=3, column=1, value=legend_text)
+            legend_cell.font = legend_font
+            legend_cell.alignment = align_left
+            ws.row_dimensions[3].height = 16
+
+            # Header row
+            header_row_idx = 5
+            ws.row_dimensions[header_row_idx].height = 30
+
+            emp_header = ws.cell(row=header_row_idx, column=1, value="EMPLOYEE")
+            emp_header.font = header_font
+            emp_header.fill = header_fill
+            emp_header.alignment = Alignment(horizontal="left", vertical="center")
+            emp_header.border = thin_border
+            ws.column_dimensions["A"].width = 28
+
+            for offset, d in enumerate(all_dates, start=2):
+                is_weekend = d.weekday() in (5, 6)  # Sat, Sun
+                label = f"{d.strftime('%a').upper()}\n{d.day}"
+                cell = ws.cell(row=header_row_idx, column=offset, value=label)
+                cell.font = header_font
+                cell.fill = weekend_header_fill if is_weekend else header_fill
+                cell.alignment = align_center
+                cell.border = thin_border
+                ws.column_dimensions[get_column_letter(offset)].width = 6
+
+            for s_idx, (s_label, _, _) in enumerate(summary_headers):
+                col_idx = summary_start_col + s_idx
+                s_cell = ws.cell(row=header_row_idx, column=col_idx, value=s_label)
+                s_cell.font = header_font
+                s_cell.fill = header_fill
+                s_cell.alignment = align_center
+                s_cell.border = thin_border
+                ws.column_dimensions[get_column_letter(col_idx)].width = 10
+
+            # Data rows
+            for idx, emp in enumerate(employees_sorted):
+                row_idx = header_row_idx + 1 + idx
+                ws.row_dimensions[row_idx].height = 30
+                base_fill = white_fill if idx % 2 == 0 else zebra_fill
+
+                emp_label = f"{emp['name']}\n{emp['employee_no_id']}"
+                emp_cell = ws.cell(row=row_idx, column=1, value=emp_label)
+                emp_cell.font = emp_name_font
+                emp_cell.fill = base_fill
+                emp_cell.alignment = align_left
+                emp_cell.border = thin_border
+
+                counts = {
+                    "present": 0,
+                    "late": 0,
+                    "half_day": 0,
+                    "permission": 0,
+                    "absent": 0,
+                    "leave": 0,
+                    "holiday": 0,
+                }
+
+                for offset, d in enumerate(all_dates, start=2):
+                    is_weekend = d.weekday() in (5, 6)
+                    rec = emp["by_date"].get(d.strftime("%Y-%m-%d"))
+                    symbol, color_hex, fill_hex = _status_marker(rec, is_weekend)
+
+                    if symbol == "✓":
+                        counts["present"] += 1
+                    elif symbol == "L":
+                        counts["late"] += 1
+                    elif symbol == "½":
+                        counts["half_day"] += 1
+                    elif symbol == "PR":
+                        counts["permission"] += 1
+                    elif symbol == "A":
+                        counts["absent"] += 1
+                    elif symbol == "H":
+                        counts["holiday"] += 1
+                    elif symbol not in ("-", ""):
+                        counts["leave"] += 1
+
+                    cell = ws.cell(row=row_idx, column=offset, value=symbol)
+                    cell.font = Font(name="Calibri", size=10, bold=(symbol != "-"), color=color_hex)
+                    if fill_hex:
+                        cell.fill = PatternFill(start_color=fill_hex, end_color=fill_hex, fill_type="solid")
+                    elif is_weekend:
+                        cell.fill = weekend_cell_fill
+                    else:
+                        cell.fill = base_fill
+                    cell.alignment = align_center
+                    cell.border = thin_border
+
+                summary_values = [
+                    counts["present"],
+                    counts["late"],
+                    counts["half_day"],
+                    counts["permission"],
+                    counts["absent"],
+                    counts["leave"],
+                    counts["holiday"],
+                ]
+                for s_idx, (_, s_color, s_fill) in enumerate(summary_headers):
+                    col_idx = summary_start_col + s_idx
+                    val = summary_values[s_idx]
+                    s_cell = ws.cell(row=row_idx, column=col_idx, value=val)
+                    s_cell.font = Font(name="Calibri", size=10, bold=True, color=s_color if val else "94A3B8")
+                    s_cell.fill = PatternFill(start_color=s_fill, end_color=s_fill, fill_type="solid") if val else base_fill
+                    s_cell.alignment = align_center
+                    s_cell.border = thin_border
+
+            ws.freeze_panes = f"B{header_row_idx + 1}"
+
+            # -----------------------------------------------------------------
+            # Sheet 2: Attendance Records (detailed row-by-row log)
+            # -----------------------------------------------------------------
             def _fmt_time(val: Any) -> str:
                 if not val:
                     return "-"
@@ -1694,32 +2205,10 @@ class AttendanceService:
                 except Exception:
                     return str(val)
 
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            ws.title = "Attendance Records"
-            ws.views.sheetView[0].showGridLines = True
+            ws_records = wb.create_sheet(title="Attendance Records")
+            ws_records.views.sheetView[0].showGridLines = True
 
-            # Styles definition (matching FleetGlide export sheets)
-            title_font = Font(name="Calibri", size=14, bold=True, color="1E293B")
-            meta_font = Font(name="Calibri", size=10, italic=True, color="64748B")
-            header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
-
-            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
-            zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
-            cell_font = Font(name="Calibri", size=10, color="0F172A")
-
-            thin_border = Border(
-                left=Side(style="thin", color="E2E8F0"),
-                right=Side(style="thin", color="E2E8F0"),
-                top=Side(style="thin", color="E2E8F0"),
-                bottom=Side(style="thin", color="E2E8F0"),
-            )
-
-            align_center = Alignment(horizontal="center", vertical="center")
-            align_left = Alignment(horizontal="left", vertical="center")
-
-            headers = [
+            rec_headers = [
                 "Date",
                 "Employee Name",
                 "Employee ID",
@@ -1732,36 +2221,36 @@ class AttendanceService:
                 "Status",
                 "Device Type",
             ]
+            rec_header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            rec_cell_font = Font(name="Calibri", size=10, color="0F172A")
+            rec_align_center = Alignment(horizontal="center", vertical="center")
+            rec_align_left = Alignment(horizontal="left", vertical="center")
 
-            # Title & Metadata rows
-            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
-            title_cell = ws.cell(row=1, column=1, value="Attendance Records Report")
-            title_cell.font = title_font
-            title_cell.alignment = align_left
-            ws.row_dimensions[1].height = 24
+            ws_records.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(rec_headers))
+            r_title = ws_records.cell(row=1, column=1, value="Attendance Records Report")
+            r_title.font = title_font
+            r_title.alignment = rec_align_left
+            ws_records.row_dimensions[1].height = 24
 
-            period_label = month or datetime.utcnow().strftime("%Y-%m")
-            meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Total Records: {len(records)}"
-            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(headers))
-            meta_cell = ws.cell(row=2, column=1, value=meta_text)
-            meta_cell.font = meta_font
-            meta_cell.alignment = align_left
-            ws.row_dimensions[2].height = 18
+            r_meta_text = f"Period: {period_label}  |  Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}  |  Total Records: {len(records)}"
+            ws_records.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(rec_headers))
+            r_meta = ws_records.cell(row=2, column=1, value=r_meta_text)
+            r_meta.font = meta_font
+            r_meta.alignment = rec_align_left
+            ws_records.row_dimensions[2].height = 18
 
-            # Header row
-            header_row_idx = 4
-            ws.row_dimensions[header_row_idx].height = 24
-            for col_idx, h in enumerate(headers, start=1):
-                cell = ws.cell(row=header_row_idx, column=col_idx, value=h)
-                cell.font = header_font
+            rec_header_row = 4
+            ws_records.row_dimensions[rec_header_row].height = 24
+            for col_idx, h in enumerate(rec_headers, start=1):
+                cell = ws_records.cell(row=rec_header_row, column=col_idx, value=h)
+                cell.font = rec_header_font
                 cell.fill = header_fill
-                cell.alignment = align_center
+                cell.alignment = rec_align_center
                 cell.border = thin_border
 
-            # Data rows
             for idx, item in enumerate(records):
-                row_idx = header_row_idx + 1 + idx
-                ws.row_dimensions[row_idx].height = 20
+                row_idx = rec_header_row + 1 + idx
+                ws_records.row_dimensions[row_idx].height = 20
                 fill = white_fill if idx % 2 == 0 else zebra_fill
 
                 emp = item.get("employee_details") or {}
@@ -1788,23 +2277,22 @@ class AttendanceService:
                 ]
 
                 for col_idx, val in enumerate(row_values, start=1):
-                    cell = ws.cell(row=row_idx, column=col_idx, value=val)
-                    cell.font = cell_font
+                    cell = ws_records.cell(row=row_idx, column=col_idx, value=val)
+                    cell.font = rec_cell_font
                     cell.fill = fill
                     cell.border = thin_border
-                    cell.alignment = align_left if col_idx == 2 else align_center
+                    cell.alignment = rec_align_left if col_idx == 2 else rec_align_center
 
-            # Auto-adjust column widths
-            for col_idx in range(1, len(headers) + 1):
+            for col_idx in range(1, len(rec_headers) + 1):
                 col_letter = get_column_letter(col_idx)
-                max_len = len(headers[col_idx - 1])
-                for r_idx in range(header_row_idx + 1, header_row_idx + 1 + len(records)):
-                    val = ws.cell(row=r_idx, column=col_idx).value
+                max_len = len(rec_headers[col_idx - 1])
+                for r_idx in range(rec_header_row + 1, rec_header_row + 1 + len(records)):
+                    val = ws_records.cell(row=r_idx, column=col_idx).value
                     if val is not None:
                         max_len = max(max_len, len(str(val)))
-                ws.column_dimensions[col_letter].width = min(max_len + 4, 36)
+                ws_records.column_dimensions[col_letter].width = min(max_len + 4, 36)
 
-            ws.freeze_panes = f"A{header_row_idx + 1}"
+            ws_records.freeze_panes = f"A{rec_header_row + 1}"
 
             output = io.BytesIO()
             wb.save(output)

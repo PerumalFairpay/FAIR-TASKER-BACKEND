@@ -86,12 +86,26 @@ async def toggle_break(
 @router.get("/my-history", dependencies=[Depends(verify_token)])
 async def get_my_history(
     month: Optional[str] = None,
+    start_date: Optional[str] = Query(
+        None,
+        description="Start date in `YYYY-MM-DD` format.",
+    ),
+    end_date: Optional[str] = Query(
+        None,
+        description="End date in `YYYY-MM-DD` format.",
+    ),
     current_user: dict = Depends(get_current_user),
 ):
     employee_id = current_user.get("employee_id") or current_user.get("id")
-    result, error = await AttendanceService.get_employee_attendance(employee_id, month=month)
+    result, error = await AttendanceService.get_employee_attendance(
+        employee_id,
+        month=month,
+        start_date=start_date,
+        end_date=end_date,
+    )
     if error:
-        return error_response(message=f"Server Error: {error}", status_code=500)
+        status_code = 400 if any(k in error.lower() for k in ("invalid", "cannot be after")) else 500
+        return error_response(message=error if status_code == 400 else f"Server Error: {error}", status_code=status_code)
 
     return success_response(
         message="History fetched successfully",
@@ -115,6 +129,14 @@ async def get_my_attendance_metrics(
         description="Target month in `YYYY-MM` format (defaults to current month in company timezone).",
         example="2026-11",
     ),
+    start_date: Optional[str] = Query(
+        None,
+        description="Start date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
+    end_date: Optional[str] = Query(
+        None,
+        description="End date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
     include_year: bool = Query(
         True,
         description="Whether to include year-to-date summary metrics.",
@@ -124,12 +146,15 @@ async def get_my_attendance_metrics(
     employee_id = current_user.get("employee_id") or current_user.get("id")
     data, error = await AttendanceService.get_metrics(
         month=month,
+        start_date=start_date,
+        end_date=end_date,
         employee_id=employee_id,
         include_year=include_year,
         scope="self",
     )
     if error:
-        return error_response(message=f"Server Error: {error}", status_code=500)
+        status_code = 400 if any(k in error.lower() for k in ("invalid", "cannot be after")) else 500
+        return error_response(message=error if status_code == 400 else f"Server Error: {error}", status_code=status_code)
 
     return success_response(
         message="Attendance metrics fetched successfully",
@@ -151,6 +176,14 @@ async def get_attendance_metrics(
         None,
         description="Target month in `YYYY-MM` format (defaults to current month in company timezone).",
         example="2026-11",
+    ),
+    start_date: Optional[str] = Query(
+        None,
+        description="Start date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
+    end_date: Optional[str] = Query(
+        None,
+        description="End date in `YYYY-MM-DD` format (overrides `month` when provided).",
     ),
     employee_id: Optional[str] = Query(
         None,
@@ -193,6 +226,8 @@ async def get_attendance_metrics(
 
     data, error = await AttendanceService.get_metrics(
         month=month,
+        start_date=start_date,
+        end_date=end_date,
         employee_id=employee_id,
         status=status,
         department=department,
@@ -201,7 +236,8 @@ async def get_attendance_metrics(
         managed_department_ids=managed_department_ids,
     )
     if error:
-        return error_response(message=f"Server Error: {error}", status_code=500)
+        status_code = 400 if any(k in error.lower() for k in ("invalid", "cannot be after")) else 500
+        return error_response(message=error if status_code == 400 else f"Server Error: {error}", status_code=status_code)
 
     return success_response(
         message="Attendance metrics fetched successfully",
@@ -212,6 +248,14 @@ async def get_attendance_metrics(
 @router.get("", dependencies=[Depends(verify_token)])
 async def get_all_attendance(
     month: Optional[str] = None,
+    start_date: Optional[str] = Query(
+        None,
+        description="Start date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
+    end_date: Optional[str] = Query(
+        None,
+        description="End date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
     employee_id: Optional[str] = None,
     status: Optional[str] = None,
     department: Optional[str] = None,
@@ -219,12 +263,15 @@ async def get_all_attendance(
 ):
     result, error = await AttendanceService.list(
         month=month,
+        start_date=start_date,
+        end_date=end_date,
         employee_id=employee_id,
         status=status,
         department=department,
     )
     if error:
-        return error_response(message=f"Server Error: {error}", status_code=500)
+        status_code = 400 if any(k in error.lower() for k in ("invalid", "cannot be after")) else 500
+        return error_response(message=error if status_code == 400 else f"Server Error: {error}", status_code=status_code)
 
     records = await filter_records_by_managed_departments(
         current_user, (result or {}).get("data", [])
@@ -267,6 +314,14 @@ async def export_attendance_excel(
         description="Target month in `YYYY-MM` format (defaults to current month).",
         example="2026-12",
     ),
+    start_date: Optional[str] = Query(
+        None,
+        description="Start date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
+    end_date: Optional[str] = Query(
+        None,
+        description="End date in `YYYY-MM-DD` format (overrides `month` when provided).",
+    ),
     employee_id: Optional[str] = Query(
         None,
         description="Filter by specific employee ID.",
@@ -286,15 +341,28 @@ async def export_attendance_excel(
 ):
     output_stream, error = await AttendanceService.export_attendance_excel(
         month=month,
+        start_date=start_date,
+        end_date=end_date,
         employee_id=employee_id,
         status=status,
         department=department,
         search=search,
     )
     if error or not output_stream:
-        return error_response(message=f"Export Error: {error or 'Failed to generate Excel'}", status_code=500)
+        status_code = 400 if error and any(k in error.lower() for k in ("invalid", "cannot be after")) else 500
+        return error_response(
+            message=error if status_code == 400 else f"Export Error: {error or 'Failed to generate Excel'}",
+            status_code=status_code,
+        )
 
-    period_label = month or datetime.utcnow().strftime("%Y-%m")
+    if start_date and end_date:
+        period_label = f"{start_date}_to_{end_date}"
+    elif start_date:
+        period_label = f"from_{start_date}"
+    elif end_date:
+        period_label = f"until_{end_date}"
+    else:
+        period_label = month or datetime.utcnow().strftime("%Y-%m")
     filename = f"Attendance_Records_{period_label}.xlsx"
 
     return StreamingResponse(
