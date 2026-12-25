@@ -1919,6 +1919,7 @@ class AttendanceService:
             )
 
             from openpyxl.comments import Comment
+            from openpyxl.chart import BarChart, Reference
 
             month_name = range_start.strftime("%B")
             period_title = f"{month_name.upper()} {range_start.year}"
@@ -2188,6 +2189,29 @@ class AttendanceService:
                 ws_sum.column_dimensions[get_column_letter(col_idx)].width = w
             ws_sum.freeze_panes = "C7"
 
+            if emp_rows:
+                chart = BarChart()
+                chart.type = "bar"
+                chart.style = 2
+                chart.title = "ATTENDANCE % BY EMPLOYEE"
+                chart.legend = None
+                chart.gapWidth = 60
+                chart.x_axis.scaling.orientation = "maxMin"
+                chart.y_axis.scaling.min = 0
+                chart.y_axis.scaling.max = 1.0
+                chart.y_axis.number_format = "0%"
+                chart.x_axis.delete = False
+                chart.y_axis.delete = False
+                data_ref = Reference(ws_sum, min_col=10, min_row=6, max_row=6 + len(emp_rows))
+                cats_ref = Reference(ws_sum, min_col=2, min_row=7, max_row=6 + len(emp_rows))
+                chart.add_data(data_ref, titles_from_data=True)
+                chart.set_categories(cats_ref)
+                if chart.series:
+                    chart.series[0].graphicalProperties.solidFill = "2F5496"
+                chart.width = 24
+                chart.height = max(9, len(emp_rows) * 0.7 + 3)
+                ws_sum.add_chart(chart, "L4")
+
             # -----------------------------------------------------------------
             # Sheet 2: <Month Year> Attendance Register
             # -----------------------------------------------------------------
@@ -2394,6 +2418,109 @@ class AttendanceService:
             for s_idx in range(len(reg_summary_headers)):
                 ws_reg.column_dimensions[get_column_letter(reg_sum_start_col + s_idx)].width = 13
             ws_reg.freeze_panes = "C6"
+
+            # -----------------------------------------------------------------
+            # Sheet 3: Attendance Records (detailed row-by-row log)
+            # -----------------------------------------------------------------
+            def _fmt_time(val: Any) -> str:
+                if not val:
+                    return "-"
+                if isinstance(val, datetime):
+                    return val.strftime("%I:%M %p")
+                try:
+                    dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+                    return dt.strftime("%I:%M %p")
+                except Exception:
+                    return str(val)
+
+            ws_records = wb.create_sheet(title="Attendance Records")
+            ws_records.views.sheetView[0].showGridLines = True
+
+            rec_headers = [
+                "Date",
+                "Employee Name",
+                "Employee ID",
+                "Clock-In Time",
+                "Clock-Out Time",
+                "Total Work Hours",
+                "Break (mins)",
+                "Overtime Hours",
+                "Overtime Status",
+                "Status",
+                "Device Type",
+            ]
+            rec_header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            rec_cell_font = Font(name="Calibri", size=10, color="0F172A")
+
+            ws_records.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(rec_headers))
+            rec_title = ws_records.cell(row=1, column=1, value="FAIRPAY TECH WORKS INDIA PVT LTD")
+            rec_title.font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+            rec_title.fill = navy_fill
+            rec_title.alignment = align_center
+            ws_records.row_dimensions[1].height = 26
+
+            ws_records.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(rec_headers))
+            rec_meta = ws_records.cell(
+                row=2,
+                column=1,
+                value=f"{period_title}  •  ATTENDANCE RECORDS  •  TOTAL RECORDS: {len(records)}",
+            )
+            rec_meta.font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            rec_meta.fill = blue_fill
+            rec_meta.alignment = align_center
+            ws_records.row_dimensions[2].height = 20
+            ws_records.row_dimensions[3].height = 8
+
+            rec_header_row = 4
+            ws_records.row_dimensions[rec_header_row].height = 26
+            for col_idx, h_text in enumerate(rec_headers, start=1):
+                cell = ws_records.cell(row=rec_header_row, column=col_idx, value=h_text)
+                cell.font = rec_header_font
+                cell.fill = navy_fill
+                cell.alignment = align_center
+                cell.border = thin_border
+
+            for idx, item in enumerate(records, start=1):
+                row_idx = rec_header_row + idx
+                ws_records.row_dimensions[row_idx].height = 20
+                fill = white_fill if idx % 2 == 1 else zebra_fill
+                emp = item.get("employee_details") or {}
+                work_hours = item.get("total_work_hours")
+                ot_hours = item.get("overtime_hours") or 0
+                breaks = item.get("breaks") or []
+                total_break_mins = round(sum(b.get("duration_minutes") or 0 for b in breaks), 1)
+
+                row_values = [
+                    item.get("date") or "-",
+                    emp.get("name") or "Employee",
+                    emp.get("employee_no_id") or "-",
+                    _fmt_time(item.get("clock_in")),
+                    _fmt_time(item.get("clock_out")),
+                    f"{work_hours} hrs" if work_hours is not None else "-",
+                    total_break_mins if total_break_mins else 0,
+                    f"{ot_hours} hrs" if ot_hours else "-",
+                    item.get("ot_status") or item.get("overtime_status") or "-",
+                    item.get("status") or "-",
+                    item.get("device_type") or "Web",
+                ]
+
+                for col_idx, val in enumerate(row_values, start=1):
+                    cell = ws_records.cell(row=row_idx, column=col_idx, value=val)
+                    cell.font = rec_cell_font
+                    cell.fill = fill
+                    cell.border = thin_border
+                    cell.alignment = align_left if col_idx == 2 else align_center
+
+            for col_idx in range(1, len(rec_headers) + 1):
+                col_letter = get_column_letter(col_idx)
+                max_len = len(rec_headers[col_idx - 1])
+                for r_idx in range(rec_header_row + 1, rec_header_row + 1 + len(records)):
+                    val = ws_records.cell(row=r_idx, column=col_idx).value
+                    if val is not None:
+                        max_len = max(max_len, len(str(val)))
+                ws_records.column_dimensions[col_letter].width = min(max_len + 4, 36)
+
+            ws_records.freeze_panes = f"A{rec_header_row + 1}"
 
             output = io.BytesIO()
             wb.save(output)
