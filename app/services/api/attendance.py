@@ -947,6 +947,7 @@ class AttendanceService:
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
+        work_mode: Optional[str] = None,
     ) -> Tuple[Optional[dict], Optional[str]]:
         try:
             company_now = await get_company_now()
@@ -991,6 +992,18 @@ class AttendanceService:
                     if de.get("employee_no_id"):
                         dept_emp_ids.append(str(de["employee_no_id"]))
                 conditions.append({"employee_id": {"$in": dept_emp_ids}})
+
+            if work_mode and not employee_id:
+                wm_emps = await employees_collection.find(
+                    {"work_mode": work_mode, "is_deleted": {"$ne": True}},
+                    {"_id": 1, "employee_no_id": 1}
+                ).to_list(length=None)
+                wm_emp_ids = []
+                for we in wm_emps:
+                    wm_emp_ids.append(str(we["_id"]))
+                    if we.get("employee_no_id"):
+                        wm_emp_ids.append(str(we["employee_no_id"]))
+                conditions.append({"employee_id": {"$in": wm_emp_ids}})
 
             query = {"$and": conditions} if len(conditions) > 1 else conditions[0]
 
