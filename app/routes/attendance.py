@@ -197,6 +197,10 @@ async def get_attendance_metrics(
         None,
         description="Filter by department name.",
     ),
+    work_mode: Optional[str] = Query(
+        None,
+        description="Filter by employee work mode (e.g., `Office`, `Remote`, `Hybrid`).",
+    ),
     include_year: bool = Query(
         True,
         description="Whether to include year-to-date summary metrics.",
@@ -231,6 +235,7 @@ async def get_attendance_metrics(
         employee_id=employee_id,
         status=status,
         department=department,
+        work_mode=work_mode,
         include_year=include_year,
         scope="admin",
         managed_department_ids=managed_department_ids,

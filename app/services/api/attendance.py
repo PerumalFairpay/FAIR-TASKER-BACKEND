@@ -525,6 +525,7 @@ class AttendanceService:
     async def _resolve_scope_employees(
         employee_id: Optional[Any] = None,
         department: Optional[str] = None,
+        work_mode: Optional[str] = None,
     ) -> Tuple[List[dict], Optional[List[str]], Dict[str, dict], int]:
         """Resolve employees in scope, their candidate IDs, lookup map, and active headcount."""
         all_employees = await employees_collection.find({"is_deleted": {"$ne": True}}).to_list(length=None)
@@ -551,8 +552,10 @@ class AttendanceService:
             scoped = list(matched_map.values())
             if department:
                 scoped = [e for e in scoped if e.get("department") == department]
+            if work_mode:
+                scoped = [e for e in scoped if e.get("work_mode") == work_mode]
 
-            candidate_ids = set(raw_ids) if not department else set()
+            candidate_ids = set(raw_ids) if not (department or work_mode) else set()
             for emp in scoped:
                 candidate_ids.add(str(emp["id"]))
                 if emp.get("employee_no_id"):
@@ -561,8 +564,12 @@ class AttendanceService:
             active_count = len([e for e in scoped if e.get("status", "Active") != "Inactive"])
             return scoped, list(candidate_ids), emp_map, active_count
 
-        if department:
-            scoped = [e for e in emp_map.values() if e.get("department") == department]
+        if department or work_mode:
+            scoped = list(emp_map.values())
+            if department:
+                scoped = [e for e in scoped if e.get("department") == department]
+            if work_mode:
+                scoped = [e for e in scoped if e.get("work_mode") == work_mode]
             # Deduplicate by canonical id
             unique_scoped = list({str(e["id"]): e for e in scoped}.values())
             candidate_ids = []
@@ -770,6 +777,7 @@ class AttendanceService:
         employee_id: Optional[Any] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
+        work_mode: Optional[str] = None,
         include_year: bool = True,
         scope: str = "admin",
         managed_department_ids: Optional[List[str]] = None,
@@ -809,7 +817,7 @@ class AttendanceService:
             else:
                 total_employees = active_headcount
 
-            if employee_id is None and department and not candidate_ids:
+            if employee_id is None and (department or work_mode) and not candidate_ids:
                 empty_today = AttendanceService._summarize_attendance_records([], 0, is_today=True)
                 empty_today["date"] = today_str
                 empty_month = AttendanceService._summarize_attendance_records([], 0, is_today=False)
@@ -821,6 +829,7 @@ class AttendanceService:
                         "start_date": start_date,
                         "end_date": end_date,
                         "department": department,
+                        "work_mode": work_mode,
                         "employee_id": None,
                         "status": status,
                     },
@@ -920,6 +929,7 @@ class AttendanceService:
                     "start_date": start_date,
                     "end_date": end_date,
                     "department": department,
+                    "work_mode": work_mode,
                     "employee_id": filter_emp_val,
                     "status": status,
                 },
