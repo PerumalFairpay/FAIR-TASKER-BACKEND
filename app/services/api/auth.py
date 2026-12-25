@@ -27,7 +27,8 @@ class AuthService:
             if not user_record or not verify_password(user_in.password, user_record.get("hashed_password", "")):
                 return None, None, "We couldn't log you in. Please check your credentials or contact support if your account is inactive."
 
-            token = create_access_token(user_record)
+            if user_record.get("is_active") is False:
+                return None, None, "Your account is inactive. Please contact support."
 
             business_id = user_record.get("employee_no_id")
             db_employee_id = None
@@ -37,9 +38,13 @@ class AuthService:
             if business_id:
                 employee = await employees_collection.find_one({"employee_no_id": business_id, "is_deleted": {"$ne": True}})
                 if employee:
+                    if str(employee.get("status", "")).strip().lower() == "inactive":
+                        return None, None, "Your account is inactive. Please contact support."
                     db_employee_id = str(employee["_id"])
                     employee_no_id = employee.get("employee_no_id")
                     gender = employee.get("gender")
+
+            token = create_access_token(user_record)
 
             user_data = {
                 "id": str(user_record["_id"]),
