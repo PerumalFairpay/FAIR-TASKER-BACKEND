@@ -336,6 +336,10 @@ async def export_attendance_excel(
         None,
         description="Filter by department ID or name.",
     ),
+    work_mode: Optional[str] = Query(
+        None,
+        description="Filter by employee work mode (e.g., `Office`, `Remote`, `Hybrid`).",
+    ),
     search: Optional[str] = Query(
         None,
         description="Case-insensitive search by employee name or employee number (`employee_no_id`).",
@@ -348,6 +352,7 @@ async def export_attendance_excel(
         employee_id=employee_id,
         status=status,
         department=department,
+        work_mode=work_mode,
         search=search,
     )
     if error or not output_stream:

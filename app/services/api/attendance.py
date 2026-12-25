@@ -792,6 +792,7 @@ class AttendanceService:
             _, candidate_ids, emp_map, active_headcount = await AttendanceService._resolve_scope_employees(
                 employee_id=employee_id,
                 department=department,
+                work_mode=work_mode,
             )
 
             if managed_department_ids is not None:
@@ -1843,6 +1844,7 @@ class AttendanceService:
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         department: Optional[str] = None,
+        work_mode: Optional[str] = None,
         search: Optional[str] = None,
     ) -> Tuple[Optional[io.BytesIO], Optional[str]]:
         """
@@ -1857,6 +1859,7 @@ class AttendanceService:
                 employee_id=employee_id,
                 status=status,
                 department=department,
+                work_mode=work_mode,
             )
             if error:
                 return None, error
