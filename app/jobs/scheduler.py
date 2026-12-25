@@ -81,6 +81,15 @@ def init_scheduler():
         replace_existing=True
     )
 
+    # 6b. Daily Job: Upcoming Holiday, Leave & WFH Reminders (12:30 UTC / 18:00 IST)
+    scheduler.add_job(
+        AttendanceReminderService.run_upcoming_reminders,
+        trigger=CronTrigger(hour=12, minute=30),
+        id="upcoming_holiday_leave_wfh_reminders",
+        name="Upcoming Holiday, Leave & WFH Reminders",
+        replace_existing=True
+    )
+
     # 7. Daily Job: Qdrant Keep-Alive Ping (every 24 hours at 03:00 AM UTC)
     scheduler.add_job(
         vector_store_service.ping,

@@ -11,6 +11,7 @@ from app.database import (
     leave_requests_collection,
     notification_logs_collection,
     shifts_collection,
+    wfh_requests_collection,
 )
 from app.services.push_notification_service import PushNotificationService
 
@@ -205,4 +206,121 @@ class AttendanceReminderService:
             "checkout_reminders": checkout_count,
         }
         logger.info(f"Attendance reminders run completed: {summary}")
+        return summary
+
+    @classmethod
+    async def run_upcoming_reminders(cls) -> Dict[str, Any]:
+        """Send 1-day-before reminders for holidays, approved leaves, and WFH (start & end)."""
+        if not config.ATTENDANCE_REMINDERS_ENABLED:
+            return {"enabled": False, "holiday_reminders": 0, "leave_reminders": 0, "wfh_start_reminders": 0, "wfh_end_reminders": 0}
+
+        tz = ZoneInfo(config.ATTENDANCE_REMINDER_TIMEZONE)
+        now = datetime.now(tz)
+        today_str = now.strftime("%Y-%m-%d")
+        tomorrow_str = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+
+        holiday_count = 0
+        leave_count = 0
+        wfh_start_count = 0
+        wfh_end_count = 0
+
+        # 1. Holiday Reminder (1 day before)
+        holiday = await holidays_collection.find_one({"date": tomorrow_str, "is_deleted": {"$ne": True}})
+        if holiday:
+            holiday_name = holiday.get("name") or holiday.get("title") or "Company Holiday"
+            employees = await employees_collection.find(
+                {"is_deleted": {"$ne": True}, "status": {"$ne": "inactive"}}
+            ).to_list(length=None)
+            for emp in employees:
+                user_id = str(emp.get("user_id") or emp["_id"])
+                sent = await cls._dispatch_reminder(
+                    reminder_type="holiday_reminder",
+                    user_id=user_id,
+                    today_str=today_str,
+                    title="Upcoming Holiday Tomorrow",
+                    body=f"Reminder: Tomorrow ({tomorrow_str}) is {holiday_name}.",
+                    route="/holidays",
+                )
+                if sent:
+                    holiday_count += 1
+
+        # 2. Approved Leave Reminder (1 day before start_date)
+        upcoming_leaves = await leave_requests_collection.find(
+            {
+                "status": {"$in": ["approved", "Approved"]},
+                "start_date": tomorrow_str,
+                "is_deleted": {"$ne": True},
+            }
+        ).to_list(length=None)
+        for lv in upcoming_leaves:
+            user_id = str(lv.get("user_id") or lv.get("employee_id") or "")
+            if not user_id:
+                continue
+            leave_type = lv.get("leave_type") or "Leave"
+            sent = await cls._dispatch_reminder(
+                reminder_type="leave_reminder",
+                user_id=user_id,
+                today_str=today_str,
+                title="Upcoming Leave Tomorrow",
+                body=f"Reminder: Your approved {leave_type} starts tomorrow ({tomorrow_str}).",
+                route="/leave-management",
+            )
+            if sent:
+                leave_count += 1
+
+        # 3. Approved WFH Start Reminder (1 day before start_date)
+        upcoming_wfh_starts = await wfh_requests_collection.find(
+            {
+                "status": {"$in": ["approved", "Approved"]},
+                "start_date": tomorrow_str,
+                "is_deleted": {"$ne": True},
+            }
+        ).to_list(length=None)
+        for wfh in upcoming_wfh_starts:
+            user_id = str(wfh.get("user_id") or wfh.get("employee_id") or "")
+            if not user_id:
+                continue
+            sent = await cls._dispatch_reminder(
+                reminder_type="wfh_start_reminder",
+                user_id=user_id,
+                today_str=today_str,
+                title="Work From Home Starts Tomorrow",
+                body=f"Reminder: Your approved Work From Home starts tomorrow ({tomorrow_str}).",
+                route="/wfh-requests",
+            )
+            if sent:
+                wfh_start_count += 1
+
+        # 4. Approved WFH End Reminder (1 day before end_date, i.e., end_date == tomorrow or today)
+        ending_wfhs = await wfh_requests_collection.find(
+            {
+                "status": {"$in": ["approved", "Approved"]},
+                "end_date": today_str,
+                "is_deleted": {"$ne": True},
+            }
+        ).to_list(length=None)
+        for wfh in ending_wfhs:
+            user_id = str(wfh.get("user_id") or wfh.get("employee_id") or "")
+            if not user_id:
+                continue
+            sent = await cls._dispatch_reminder(
+                reminder_type="wfh_end_reminder",
+                user_id=user_id,
+                today_str=today_str,
+                title="Work From Home Ends Today",
+                body="Reminder: Your Work From Home period ends today. You are scheduled to return to office tomorrow.",
+                route="/wfh-requests",
+            )
+            if sent:
+                wfh_end_count += 1
+
+        summary = {
+            "enabled": True,
+            "date": today_str,
+            "holiday_reminders": holiday_count,
+            "leave_reminders": leave_count,
+            "wfh_start_reminders": wfh_start_count,
+            "wfh_end_reminders": wfh_end_count,
+        }
+        logger.info(f"Upcoming reminders run completed: {summary}")
         return summary
