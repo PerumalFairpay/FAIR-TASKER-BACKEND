@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, UploadFile, File, Form, BackgroundTasks
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
-from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationStatusUpdate
+from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationSubmit, LeaveCompensationStatusUpdate
 from app.services.api.leave_request import LeaveRequestService
 from app.database import employees_collection
 from app.helper.response_helper import success_response, error_response
@@ -534,6 +534,36 @@ async def add_leave_request_comment(
 
 
 
+
+
+@router.post("/{leave_request_id}/compensate")
+async def submit_leave_compensation(
+    leave_request_id: str,
+    payload: LeaveCompensationSubmit,
+    current_user: dict = Depends(get_current_user)
+):
+    """Employee submits compensation details for an approved leave request requiring compensation."""
+    employee_id = current_user.get("employee_id")
+    if not employee_id:
+        return error_response(message="Employee profile not found for current user.", status_code=400)
+
+    data, error = await LeaveRequestService.submit_compensation(
+        leave_request_id=leave_request_id,
+        employee_id=str(employee_id),
+        compensation_date=payload.compensation_date,
+        compensation_notes=payload.compensation_notes,
+    )
+    if error:
+        lower_err = error.lower()
+        if "not found" in lower_err or "invalid" in lower_err:
+            status_code = 404
+        elif "only submit compensation for your own" in lower_err:
+            status_code = 403
+        else:
+            status_code = 400
+        return error_response(message=error, status_code=status_code)
+
+    return success_response(message="Compensation submitted successfully", data=data)
 
 
 @router.patch("/{leave_request_id}/compensate-status")

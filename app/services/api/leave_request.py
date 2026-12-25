@@ -823,6 +823,51 @@ class LeaveRequestService:
             return None, str(e)
 
     @staticmethod
+    async def submit_compensation(
+        leave_request_id: str,
+        employee_id: str,
+        compensation_date: str,
+        compensation_notes: Optional[str] = None,
+    ) -> Tuple[Optional[dict], Optional[str]]:
+        try:
+            existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)
+            if fetch_err or not existing_leave:
+                return None, fetch_err or "Leave request not found"
+
+            if str(existing_leave.get("employee_id", "")) != str(employee_id):
+                return None, "You can only submit compensation for your own leave requests."
+
+            lt_details = existing_leave.get("leave_type_details") or {}
+            if not lt_details.get("requires_compensation"):
+                return None, "This leave type does not require compensation."
+
+            if existing_leave.get("status") != "Approved":
+                return None, "Compensation can only be submitted for approved leave requests."
+
+            if existing_leave.get("is_compensated"):
+                return None, "This leave request is already compensated."
+
+            if existing_leave.get("compensation_status") == "Submitted":
+                return None, "Compensation has already been submitted and is pending verification."
+
+            await leave_requests_collection.update_one(
+                {"_id": ObjectId(leave_request_id)},
+                {
+                    "$set": {
+                        "compensation_status": "Submitted",
+                        "compensation_date": compensation_date,
+                        "compensation_notes": compensation_notes,
+                        "compensation_rejection_reason": None,
+                        "updated_at": datetime.utcnow(),
+                    }
+                },
+            )
+            return await LeaveRequestService.get(leave_request_id)
+        except Exception as e:
+            traceback.print_exc()
+            return None, str(e)
+
+    @staticmethod
     async def update_compensation_status(
         leave_request_id: str,
         status: str,
