@@ -141,8 +141,8 @@ async def generate_attendance_for_date(target_date: str = None, preplanned_only:
                 else:
                     day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
                     off_day_name = day_names[day_of_week] if 0 <= day_of_week <= 6 else "Weekly Off"
-                    status = "Holiday"
-                    attendance_status = "Holiday"
+                    status = "Weekly Off"
+                    attendance_status = "Weekly Off"
                     notes = off_day_name
             elif leave_info:
                 duration_type = leave_info.get("leave_duration_type", "Single")
@@ -272,7 +272,7 @@ async def process_unauthorized_absences():
             prev_record = await attendance_collection.find_one({
                 "employee_id": emp_id,
                 "date": {"$lt": yesterday_str},
-                "status": {"$ne": "Holiday"}
+                "status": {"$nin": ["Holiday", "Weekly Off"]}
             }, sort=[("date", -1)])
             
             if prev_record and (

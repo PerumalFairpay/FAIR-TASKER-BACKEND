@@ -517,6 +517,8 @@ class AttendanceService:
             return {"status": "Leave"}
         if s == "holiday":
             return {"status": "Holiday"}
+        if s == "weekly off":
+            return {"status": "Weekly Off"}
         return {"status": status.strip()}
 
     @staticmethod
@@ -591,6 +593,7 @@ class AttendanceService:
         leave = 0
         lop_days = 0
         holiday = 0
+        weekly_off = 0
 
         active_clocked_in = 0
         clocked_out = 0
@@ -646,6 +649,8 @@ class AttendanceService:
                     lop_days += 1
             elif primary == "Holiday":
                 holiday += 1
+            elif primary == "Weekly Off":
+                weekly_off += 1
 
             has_clock_in = bool(r.get("clock_in"))
             has_clock_out = bool(r.get("clock_out"))
@@ -699,7 +704,7 @@ class AttendanceService:
         total_records = len(records)
 
         if is_today:
-            scheduled_today = max(0, total_employees - holiday)
+            scheduled_today = max(0, total_employees - holiday - weekly_off)
             attendance_rate = round((total_present / scheduled_today) * 100, 1) if scheduled_today > 0 else 0.0
         else:
             working_den = total_present + absent + leave
@@ -723,6 +728,7 @@ class AttendanceService:
             "leave": leave,
             "lop_days": lop_days,
             "holiday": holiday,
+            "weekly_off": weekly_off,
             "attendance_rate": attendance_rate,
             "punctuality_rate": punctuality_rate,
             "total_work_hours": round(total_work_hours, 2),
@@ -1941,6 +1947,8 @@ class AttendanceService:
                     return (type_code or "LV", "D97706", "FFFBEB")
                 if primary == "Holiday":
                     return ("H", "4F46E5", "EEF2FF")
+                if primary == "Weekly Off":
+                    return ("WO", "64748B", "F1F5F9")
                 return ("-", "64748B", None)
 
             wb = openpyxl.Workbook()
@@ -1981,6 +1989,7 @@ class AttendanceService:
                 ("ABSENT", "DC2626", "FEF2F2"),
                 ("LEAVE", "D97706", "FFFBEB"),
                 ("HOLIDAY", "4F46E5", "EEF2FF"),
+                ("WEEKLY OFF", "64748B", "F1F5F9"),
             ]
             summary_start_col = 2 + len(all_dates)
             total_cols = 1 + len(all_dates) + len(summary_headers)
@@ -2062,6 +2071,7 @@ class AttendanceService:
                     "absent": 0,
                     "leave": 0,
                     "holiday": 0,
+                    "weekly_off": 0,
                 }
 
                 for offset, d in enumerate(all_dates, start=2):
@@ -2081,6 +2091,8 @@ class AttendanceService:
                         counts["absent"] += 1
                     elif symbol == "H":
                         counts["holiday"] += 1
+                    elif symbol == "WO":
+                        counts["weekly_off"] += 1
                     elif symbol not in ("-", ""):
                         counts["leave"] += 1
 
@@ -2103,6 +2115,7 @@ class AttendanceService:
                     counts["absent"],
                     counts["leave"],
                     counts["holiday"],
+                    counts["weekly_off"],
                 ]
                 for s_idx, (_, s_color, s_fill) in enumerate(summary_headers):
                     col_idx = summary_start_col + s_idx
@@ -2277,7 +2290,7 @@ class AttendanceService:
                 update_fields["is_permission"] = False
                 update_fields["total_work_hours"] = 0.0
                 update_fields["overtime_hours"] = 0.0
-            elif new_status == "Holiday":
+            elif new_status in ("Holiday", "Weekly Off"):
                 update_fields["is_late"] = False
                 update_fields["is_half_day"] = False
                 update_fields["is_permission"] = False

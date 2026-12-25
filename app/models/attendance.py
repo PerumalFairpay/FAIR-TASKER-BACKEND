@@ -36,7 +36,7 @@ class AttendanceBase(BaseModel):
     total_break_hours: float = 0.0
     is_on_break: bool = False
 
-    # Primary status: Present | Absent | Leave | Holiday
+    # Primary status: Present | Absent | Leave | Holiday | Weekly Off
     status: str = "Present"
 
     # Detailed sub-status: Ontime | Late | Permission | Half Day
@@ -91,7 +91,7 @@ class AttendanceAdminEdit(BaseModel):
 
     clock_in: Optional[str] = None           # ISO timestamp e.g. "2026-02-21T09:05:00"
     clock_out: Optional[str] = None          # ISO timestamp
-    status: Optional[str] = None             # Present | Absent | Leave | Holiday
+    status: Optional[str] = None             # Present | Absent | Leave | Holiday | Weekly Off
     attendance_status: Optional[str] = None  # Ontime | Late | Permission | Half Day
     is_late: Optional[bool] = None
     is_half_day: Optional[bool] = None
