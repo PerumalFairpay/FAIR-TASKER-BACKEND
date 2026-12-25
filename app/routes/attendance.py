@@ -259,6 +259,7 @@ async def get_all_attendance(
     employee_id: Optional[str] = None,
     status: Optional[str] = None,
     department: Optional[str] = None,
+    work_mode: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
 ):
     result, error = await AttendanceService.list(
@@ -268,6 +269,7 @@ async def get_all_attendance(
         employee_id=employee_id,
         status=status,
         department=department,
+        work_mode=work_mode,
     )
     if error:
         status_code = 400 if any(k in error.lower() for k in ("invalid", "cannot be after")) else 500
@@ -334,6 +336,10 @@ async def export_attendance_excel(
         None,
         description="Filter by department ID or name.",
     ),
+    work_mode: Optional[str] = Query(
+        None,
+        description="Filter by employee work mode (e.g., `Office`, `Remote`, `Hybrid`).",
+    ),
     search: Optional[str] = Query(
         None,
         description="Case-insensitive search by employee name or employee number (`employee_no_id`).",
@@ -346,6 +352,7 @@ async def export_attendance_excel(
         employee_id=employee_id,
         status=status,
         department=department,
+        work_mode=work_mode,
         search=search,
     )
     if error or not output_stream:

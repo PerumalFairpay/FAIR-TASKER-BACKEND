@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, UploadFile, File, Form, BackgroundTasks
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
-from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationStatusUpdate
+from app.models import LeaveRequestCreate, LeaveRequestUpdate, LeaveRequestStatusUpdate, LeaveCompensationSubmit, LeaveCompensationStatusUpdate
 from app.services.api.leave_request import LeaveRequestService
 from app.database import employees_collection
 from app.helper.response_helper import success_response, error_response
@@ -526,6 +526,35 @@ async def add_leave_request_comment(
         status_code = 404 if "not found" in error.lower() or "invalid" in error.lower() else 500
         return error_response(message=error, status_code=status_code)
 
+    # Trigger notification for leave request comment
+    from app.database import leave_requests_collection
+    from bson import ObjectId
+
+    leave_doc = await leave_requests_collection.find_one({"_id": ObjectId(leave_request_id)})
+    if leave_doc:
+        sender_name = f"{current_user.get('first_name', '')} {current_user.get('last_name', '')}".strip() or current_user.get("email", "Someone")
+        leave_owner_user_id = str(leave_doc.get("user_id") or "")
+        leave_owner_emp_id = str(leave_doc.get("employee_id") or "")
+
+        if sender_id and sender_id == leave_owner_user_id:
+            NotificationHelper.trigger_role_notification(
+                roles=["admin"],
+                title="New Leave Request Comment",
+                body=f"{sender_name} commented on their leave request.",
+                notification_type="leave_request_comment",
+                data={"leave_request_id": leave_request_id},
+                url=f"/leave-management?id={leave_request_id}",
+            )
+        elif leave_owner_emp_id:
+            NotificationHelper.trigger_employee_notification(
+                employee_id=leave_owner_emp_id,
+                title="New Comment on Leave Request",
+                body=f"{sender_name} commented on your leave request.",
+                notification_type="leave_request_comment",
+                data={"leave_request_id": leave_request_id},
+                url=f"/leave-management?id={leave_request_id}",
+            )
+
     return success_response(
         message="Comment posted successfully",
         status_code=201,
@@ -534,6 +563,36 @@ async def add_leave_request_comment(
 
 
 
+
+
+@router.post("/{leave_request_id}/compensate")
+async def submit_leave_compensation(
+    leave_request_id: str,
+    payload: LeaveCompensationSubmit,
+    current_user: dict = Depends(get_current_user)
+):
+    """Employee submits compensation details for an approved leave request requiring compensation."""
+    employee_id = current_user.get("employee_id")
+    if not employee_id:
+        return error_response(message="Employee profile not found for current user.", status_code=400)
+
+    data, error = await LeaveRequestService.submit_compensation(
+        leave_request_id=leave_request_id,
+        employee_id=str(employee_id),
+        compensation_date=payload.compensation_date,
+        compensation_notes=payload.compensation_notes,
+    )
+    if error:
+        lower_err = error.lower()
+        if "not found" in lower_err or "invalid" in lower_err:
+            status_code = 404
+        elif "only submit compensation for your own" in lower_err:
+            status_code = 403
+        else:
+            status_code = 400
+        return error_response(message=error, status_code=status_code)
+
+    return success_response(message="Compensation submitted successfully", data=data)
 
 
 @router.patch("/{leave_request_id}/compensate-status")

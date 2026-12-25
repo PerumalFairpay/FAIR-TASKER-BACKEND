@@ -502,7 +502,10 @@ class EmployeeService:
                 "date_of_joining": 1,
                 "lop_rule_01": 1,
             }
-            employees = await employees_collection.find({"is_deleted": {"$ne": True}}, projection).to_list(length=None)
+            employees = await employees_collection.find({
+                "is_deleted": {"$ne": True},
+                "status": {"$ne": "Inactive"}
+            }, projection).to_list(length=None)
             normalized_list = [normalize(emp) for emp in employees]
             await EmployeeService._populate_dept_names(normalized_list)
             grouped: dict = {}

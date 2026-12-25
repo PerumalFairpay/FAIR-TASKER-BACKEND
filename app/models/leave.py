@@ -108,6 +108,10 @@ class LeaveRequestStatusUpdate(BaseModel):
     is_show: Optional[bool] = False
     rejection_reason: Optional[str] = None
 
+class LeaveCompensationSubmit(BaseModel):
+    compensation_date: str
+    compensation_notes: Optional[str] = None
+
 class LeaveCompensationStatusUpdate(BaseModel):
     status: str  # "Approved" or "Rejected"
     rejection_reason: Optional[str] = None

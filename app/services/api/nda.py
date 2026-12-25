@@ -2,7 +2,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timedelta
 import uuid
 from bson import ObjectId
-from app.database import nda_requests_collection
+from app.database import nda_requests_collection, employees_collection
 from app.models import NDARequestCreate, NDARegenerateRequest, NDARequestUpdate
 from app.utils import normalize
 from app.services.api.employee import EmployeeService
@@ -147,12 +147,37 @@ class NDAService:
                 .to_list(length=limit)
             )
 
+            nda_emails = list({
+                req.get("email", "").strip().lower()
+                for req in nda_cursor
+                if req.get("email")
+            })
+            existing_employee_emails = set()
+            if nda_emails:
+                emp_cursor = await employees_collection.find(
+                    {
+                        "is_deleted": {"$ne": True},
+                        "$or": [
+                            {"personal_email": {"$in": nda_emails}},
+                            {"email": {"$in": nda_emails}},
+                        ],
+                    },
+                    {"personal_email": 1, "email": 1},
+                ).to_list(length=len(nda_emails) * 2)
+                for emp in emp_cursor:
+                    if emp.get("personal_email"):
+                        existing_employee_emails.add(emp["personal_email"].strip().lower())
+                    if emp.get("email"):
+                        existing_employee_emails.add(emp["email"].strip().lower())
+
             normalized_requests = []
             for req in nda_cursor:
                 if "first_name" not in req and "employee_name" in req:
                     parts = req["employee_name"].split(" ", 1)
                     req["first_name"] = parts[0]
                     req["last_name"] = parts[1] if len(parts) > 1 else ""
+                req_email = (req.get("email") or "").strip().lower()
+                req["is_employee_created"] = bool(req_email and req_email in existing_employee_emails)
                 normalized_requests.append(normalize(req))
 
             return normalized_requests, total_items, None
