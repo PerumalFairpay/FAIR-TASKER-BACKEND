@@ -125,7 +125,7 @@ def require_permission(permission: str):
         # Admin has all access
         role_val = current_user.get("role")
         user_role_str = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "").lower()
-        if user_role_str == "admin":
+        if user_role_str in {"admin", "super_admin"}:
             return current_user
 
         if permission not in current_user.get("permissions", []):

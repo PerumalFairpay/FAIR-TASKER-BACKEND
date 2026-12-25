@@ -44,7 +44,7 @@ async def create_role_post(role: RoleCreate, current_user: dict = Depends(get_cu
     """
     role_val = current_user.get("role")
     user_role_str = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "").lower()
-    if user_role_str != "admin":
+    if user_role_str not in {"admin", "super_admin"}:
         return error_response(message="Only administrators can create roles", status_code=403)
 
     data, error = await RoleService.create(role)
@@ -79,7 +79,7 @@ async def update_role_put(role_id: str, role_update: RoleUpdate, current_user: d
     """
     role_val = current_user.get("role")
     user_role_str = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "").lower()
-    if user_role_str != "admin":
+    if user_role_str not in {"admin", "super_admin"}:
         return error_response(message="Only administrators can update roles", status_code=403)
 
     data, error = await RoleService.update(role_id, role_update)
@@ -105,7 +105,7 @@ async def delete_role_del(role_id: str, current_user: dict = Depends(get_current
     """
     role_val = current_user.get("role")
     user_role_str = role_val.get("name", "").lower() if isinstance(role_val, dict) else str(role_val or "").lower()
-    if user_role_str != "admin":
+    if user_role_str not in {"admin", "super_admin"}:
         return error_response(message="Only administrators can delete roles", status_code=403)
 
     success, error = await RoleService.delete(role_id)

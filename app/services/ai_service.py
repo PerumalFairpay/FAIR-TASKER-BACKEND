@@ -225,7 +225,7 @@ def _extract_role_name(user: dict) -> str:
 async def get_tools_for_user(user: dict, current_query: Optional[str] = None):
     """Returns dynamic MongoDB query + RAG tools scoped strictly to the user's role."""
     role = _extract_role_name(user)
-    is_admin = role == "admin"
+    is_admin = role in {"admin", "super_admin"}
     emp_no_id = user.get("employee_no_id")
     user_id = str(user.get("id") or user.get("_id") or "")
 
@@ -473,7 +473,7 @@ async def chat_stream(query: str, history: list, user: dict) -> AsyncGenerator[s
     full_context_text = f"{last_context} {query}".strip()
 
     role = _extract_role_name(user)
-    is_admin = role == "admin"
+    is_admin = role in {"admin", "super_admin"}
     allowed_collections = _get_allowed_collections(is_admin)
 
     tools = await get_tools_for_user(user, current_query=full_context_text)

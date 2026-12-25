@@ -117,42 +117,45 @@ async def seed():
         {"$set": {"is_deleted": True, "deleted_at": now}}
     )
 
-    # 4. Ensure 'admin' role exists and link all view permissions to it
-    admin_role = await roles_collection.find_one({
-        "name": {"$regex": "^admin$", "$options": "i"},
-        "is_deleted": {"$ne": True}
-    })
+    # 4. Ensure 'admin' and 'super_admin' roles exist and link the same permissions to both
+    excluded_admin_docs = await permissions_collection.find(
+        {"code": {"$in": ["own_leave:view", "own_wfh:view"]}, "is_deleted": {"$ne": True}}
+    ).to_list(length=10)
+    excluded_admin_ids = {str(d["_id"]) for d in excluded_admin_docs}
+    admin_perm_ids = [pid for pid in all_perm_ids if pid not in excluded_admin_ids]
 
-    if not admin_role:
-        new_admin_role = {
-            "name": "admin",
-            "description": "Administrator with full access",
-            "is_deleted": False,
-            "deleted_at": None,
-            "created_at": now,
-            "updated_at": now
-        }
-        res = await roles_collection.insert_one(new_admin_role)
-        admin_role = {"_id": res.inserted_id}
-        print(f"\nCreated Admin role ({res.inserted_id}).")
+    for role_name, role_desc in [
+        ("admin", "Administrator with full access"),
+        ("super_admin", "Super Administrator with full access"),
+    ]:
+        role_doc = await roles_collection.find_one({
+            "name": {"$regex": f"^{role_name}$", "$options": "i"},
+            "is_deleted": {"$ne": True}
+        })
 
-    if admin_role:
-        admin_role_id = str(admin_role["_id"])
-        excluded_admin_docs = await permissions_collection.find(
-            {"code": {"$in": ["own_leave:view", "own_wfh:view"]}, "is_deleted": {"$ne": True}}
-        ).to_list(length=10)
-        excluded_admin_ids = {str(d["_id"]) for d in excluded_admin_docs}
-        admin_perm_ids = [pid for pid in all_perm_ids if pid not in excluded_admin_ids]
+        if not role_doc:
+            new_role = {
+                "name": role_name,
+                "description": role_desc,
+                "is_deleted": False,
+                "deleted_at": None,
+                "created_at": now,
+                "updated_at": now
+            }
+            res = await roles_collection.insert_one(new_role)
+            role_doc = {"_id": res.inserted_id}
+            print(f"\nCreated {role_name} role ({res.inserted_id}).")
 
-        print(f"\nLinking {len(admin_perm_ids)} permissions to Admin role ({admin_role_id})...")
+        role_id = str(role_doc["_id"])
+        print(f"\nLinking {len(admin_perm_ids)} permissions to {role_name} role ({role_id})...")
 
         await role_permissions_collection.update_many(
-            {"role_id": admin_role_id, "is_deleted": {"$ne": True}},
+            {"role_id": role_id, "is_deleted": {"$ne": True}},
             {"$set": {"is_deleted": True, "deleted_at": now}}
         )
 
-        admin_links = [{
-            "role_id": admin_role_id,
+        role_links = [{
+            "role_id": role_id,
             "permission_id": pid,
             "is_deleted": False,
             "deleted_at": None,
@@ -160,9 +163,9 @@ async def seed():
             "updated_at": now
         } for pid in admin_perm_ids]
 
-        if admin_links:
-            await role_permissions_collection.insert_many(admin_links)
-        print("Admin role permissions successfully linked!")
+        if role_links:
+            await role_permissions_collection.insert_many(role_links)
+        print(f"{role_name} role permissions successfully linked!")
 
     # 5. Link baseline permissions for employee role (Additive only - does NOT overwrite custom assigned permissions)
     employee_role = await roles_collection.find_one({

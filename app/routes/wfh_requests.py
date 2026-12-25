@@ -55,7 +55,7 @@ async def create_wfh_request(
     e_date = str((data or {}).get("end_date") or request.end_date)
     total_days = (data or {}).get("total_days", 0)
     NotificationHelper.trigger_role_notification(
-        roles=["admin"],
+        roles=["admin", "super_admin"],
         title="New WFH Request",
         body=f"{emp_name} requested {req_type} ({s_date} to {e_date}, {total_days} day(s)).",
         notification_type="wfh_request",
@@ -144,7 +144,7 @@ async def get_wfh_requests(
     records = normalize(items)
     if user_role != "employee":
         records = await filter_records_by_managed_departments(current_user, records)
-        if user_role != "admin":
+        if user_role not in {"admin", "super_admin"}:
             own_emp_id = str(current_user.get("employee_id") or "")
             if own_emp_id:
                 records = [r for r in records if str(r.get("employee_id", "")) != own_emp_id]

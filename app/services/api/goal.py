@@ -38,7 +38,7 @@ def _is_goal_manager(current_user: Dict[str, Any]) -> bool:
     role_name = (
         role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")
     ).strip().lower()
-    if role_name == "admin":
+    if role_name in {"admin", "super_admin"}:
         return True
     return "goal:access" in (current_user.get("permissions") or [])
 

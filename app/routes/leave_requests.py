@@ -87,7 +87,7 @@ async def create_leave_request(
             )
 
             NotificationHelper.trigger_role_notification(
-                roles=["admin"],
+                roles=["admin", "super_admin"],
                 title="New Leave Request",
                 body=f"{emp_details.get('name')} requested {lt_details.get('name')} ({start_date} to {end_date}, {data.get('total_days')} day(s)).",
                 notification_type="leave_request",
@@ -211,7 +211,7 @@ async def get_leave_requests(
 
     if user_role != "employee":
         data = await filter_records_by_managed_departments(current_user, data or [])
-        if user_role != "admin":
+        if user_role not in {"admin", "super_admin"}:
             own_emp_id = str(current_user.get("employee_id") or "")
             if own_emp_id:
                 data = [r for r in data if str(r.get("employee_id", "")) != own_emp_id]
@@ -244,7 +244,7 @@ async def get_leave_requests(
 
     # Attach leave balances for non-admin users (employees and managers)
     balance_emp_id = target_emp_id or current_user.get("employee_id")
-    if user_role != "admin" and balance_emp_id:
+    if user_role not in {"admin", "super_admin"} and balance_emp_id:
         balances = await LeaveRequestService.get_employee_leave_balances(balance_emp_id)
         meta["balances"] = balances
 
@@ -260,7 +260,7 @@ async def get_leave_metrics(
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
     user_perms = current_user.get("permissions", [])
     can_view_team = (
-        user_role == "admin"
+        user_role in {"admin", "super_admin"}
         or "all_leave:access" in user_perms
         or "all_leave:view" in user_perms
     )
@@ -394,7 +394,7 @@ async def update_leave_status(
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
     user_perms = current_user.get("permissions", [])
     has_leave_access = "all_leave:access" in user_perms
-    is_manager_or_admin = user_role == "admin" or has_leave_access
+    is_manager_or_admin = user_role in {"admin", "super_admin"} or has_leave_access
 
     existing_leave = None
     if status_update.status == "Cancelled" and not is_manager_or_admin:
@@ -538,7 +538,7 @@ async def add_leave_request_comment(
 
         if sender_id and sender_id == leave_owner_user_id:
             NotificationHelper.trigger_role_notification(
-                roles=["admin"],
+                roles=["admin", "super_admin"],
                 title="New Leave Request Comment",
                 body=f"{sender_name} commented on their leave request.",
                 notification_type="leave_request_comment",
@@ -609,7 +609,7 @@ async def update_leave_compensation_status(
     user_role = (role_val.get("name", "") if isinstance(role_val, dict) else str(role_val or "")).lower()
     user_perms = current_user.get("permissions", [])
     has_leave_access = "all_leave:access" in user_perms
-    if user_role != "admin" and not has_leave_access:
+    if user_role not in {"admin", "super_admin"} and not has_leave_access:
         return error_response(message="Only administrators or authorized managers can verify compensation.", status_code=403)
 
     existing_leave, fetch_err = await LeaveRequestService.get(leave_request_id)

@@ -591,7 +591,7 @@ async def stop_overtime(
     ot_hours = (data or {}).get("requested_overtime_hours") or (data or {}).get("overtime_hours", 0.0)
     ot_date = (data or {}).get("date", "")
     NotificationHelper.trigger_role_notification(
-        roles=["admin"],
+        roles=["admin", "super_admin"],
         title="Overtime Approval Request",
         body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
         notification_type="overtime_request",
@@ -639,7 +639,7 @@ async def submit_overtime_request(
     ot_hours = (data or {}).get("requested_overtime_hours") or (data or {}).get("overtime_hours", 0.0)
     ot_date = (data or {}).get("date", "")
     NotificationHelper.trigger_role_notification(
-        roles=["admin"],
+        roles=["admin", "super_admin"],
         title="Overtime Approval Request",
         body=f"{emp_name} submitted an OT request for {ot_hours}h on {ot_date}.",
         notification_type="overtime_request",

@@ -1,5 +1,7 @@
 from typing import List, Optional
 
+ADMIN_ROLES = {"admin", "super_admin"}
+
 
 def get_role_name(current_user: dict) -> str:
     """Safely extract lowercase role name from current_user."""
@@ -9,6 +11,11 @@ def get_role_name(current_user: dict) -> str:
     return str(role_val or "").strip().lower()
 
 
+def is_admin_role(current_user: dict) -> bool:
+    """Return True if current_user has an admin or super_admin role."""
+    return get_role_name(current_user) in ADMIN_ROLES
+
+
 def get_accessible_department_ids(current_user: dict) -> Optional[List[str]]:
     """
     Return department IDs the user is allowed to manage/view at department scope.
@@ -16,7 +23,7 @@ def get_accessible_department_ids(current_user: dict) -> Optional[List[str]]:
     - Returns list of managed_department_ids for managers.
     - Returns [] for regular employees (no department-wide access).
     """
-    if get_role_name(current_user) == "admin":
+    if is_admin_role(current_user):
         return None
 
     managed = current_user.get("managed_department_ids") or []
